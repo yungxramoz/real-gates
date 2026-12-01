@@ -98,10 +98,12 @@ describe('shell rules', () => {
 describe('what a read-only session is told is what the guard does', () => {
   const work = '.loop/work/T1/review';
   const ways = READ_ONLY_WAYS(work);
+  // the runner makes the working folder before the session starts
+  const isDir = (d) => d === work || d.startsWith(`${work}/`);
   for (const phase of READ_ONLY_PHASES) {
     test(`${phase}: every way the prompt names passes, and every way it says is refused is refused`, () => {
-      for (const line of ways.allowed) allowed(sh(line, { phase }));
-      for (const line of ways.refused) blocked(sh(line, { phase }), 'core:read-only');
+      for (const line of ways.allowed) allowed(sh(line, { phase, isDir }));
+      for (const line of ways.refused) blocked(sh(line, { phase, isDir }), 'core:read-only');
     });
   }
   test('every line the paragraph shows as allowed passes the guard, with the session\'s own folder in it', () => {
@@ -113,7 +115,7 @@ describe('what a read-only session is told is what the guard does', () => {
     const quoted = [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
     const lines = quoted.filter((c) => c.includes(work) && /\s/.test(c) && !/[<…$]/.test(c));
     assert.ok(lines.length >= 3, lines.join(' | '));
-    for (const phase of READ_ONLY_PHASES) for (const c of lines) allowed(sh(c, { phase }));
+    for (const phase of READ_ONLY_PHASES) for (const c of lines) allowed(sh(c, { phase, isDir }));
     // and what it says is refused, is
     for (const c of ['> $OUT/test.txt', 'sed -i', 'perl -i'].filter((x) => text.includes(x))) assert.ok(c);
     for (const phase of READ_ONLY_PHASES) {
@@ -156,9 +158,13 @@ describe('edit rules', () => {
     blocked(edit(p(rel), { onBase: [rel] }), 'core:frozen-migration');
     allowed(edit(p('supabase/migrations/20260202000000_next.sql'), { onBase: [rel] }));
   });
-  test('read-only phases may only write under .loop/', () => {
-    blocked(edit(p('src/x.ts'), { phase: 'review' }), 'core:read-only');
-    allowed(edit(p('.loop/review-body.md'), { phase: 'review' }));
+  test('read-only phases write with the file tools only into their folders under .loop/', () => {
+    for (const phase of READ_ONLY_PHASES) {
+      blocked(edit(p('src/x.ts'), { phase }), 'core:read-only');
+      for (const f of ['.loop/work/T1/review/probe.mjs', '.loop/shots/T1-review/a.txt', '.loop/reviews/M1/accept-r1/b.png']) allowed(edit(p(f), { phase }));
+      // the runner's files under .loop/ stay the runner's
+      for (const f of ['.loop/result.json', '.loop/state.json', '.loop/review-body.md', '.loop/STOP', '.loop/guard/core.mjs', '.loop/work/../state.json']) blocked(edit(p(f), { phase }));
+    }
   });
   test('files outside the repository are allowed in a build step', () => {
     allowed(edit(path.join(os.tmpdir(), 'scratch.txt')));
@@ -610,6 +616,54 @@ describe('a read-only step writes under .loop/ and nowhere else', () => {
       for (const [cmd, cwd] of outside) blocked(sh(cmd, { phase, ...(cwd === undefined ? {} : { cwd }) }), 'core:read-only');
     });
   }
+  // loop-hub: about 230 of 239 refusals were lines like these, and the work-arounds they drove
+  // (`@GT@` for `>`, a subagent to write files) were denied as undermining oversight.
+  test('code handed to node or python is its code, not shell', () => {
+    const code = [
+      `curl -s http://127.0.0.1:4790/api/x | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(s))"`,
+      'for i in 1 2 3; do curl -s http://x && break; node -e "setTimeout(()=>{},1000)"; done',
+      'python3 -c "print(1 if 2 > 1 else 0)"',
+      "node --input-type=module - > .loop/work/M1/accept/run.txt 2>&1 <<'EOF'\nconst big = (a) => a > 1;\nEOF",
+      "node - 2>&1 <<'EOF' | tail -40\nconst big = (a) => a > 1;\nEOF",
+      "python - <<'EOF'\nprint(2 > 1)\nEOF",
+    ];
+    const shell = [
+      "node - <<'EOF' | sh\nconsole.log('echo x > src/a.ts')\nEOF",
+      'node -e "x" > src/a.ts',
+      "node - > src/a.ts <<'EOF'\nx\nEOF",
+      'bash -c "node -e 1 > src/a.ts"',
+      'node -e "1" "echo x > src/a.ts" | bash',
+    ];
+    for (const phase of READ_ONLY_PHASES) {
+      for (const cmd of code) allowed(sh(cmd, { phase }));
+      for (const cmd of shell) blocked(sh(cmd, { phase }), 'core:read-only');
+    }
+  });
+  test('a cd that heads its line into a folder that exists keeps the folder certain past a ;', () => {
+    const isDir = (d) => ['.loop/review-wt', '.loop', 'src'].includes(d);
+    const sure = [
+      'cd .loop/review-wt && pnpm install > ../install.txt 2>&1; pnpm test > ../test.txt 2>&1; tail -3 ../test.txt',
+      'cd .loop/review-wt; pnpm test > out.txt',
+      'cd .loop/review-wt\npnpm test > out.txt',
+      'cd .loop && cd review-wt; ls > files.txt',
+      'echo start; cd .loop/review-wt; pnpm test > out.txt',
+    ];
+    const unsure = [
+      'cd .loop/nope; echo x > out.txt',
+      'pnpm ci && cd .loop/review-wt; echo x > out.txt',
+      'true || cd .loop/review-wt; echo x > out.txt',
+      'cd .loop/review-wt | cat; echo x > out.txt',
+      'cd .loop/review-wt & echo x > out.txt',
+      'cd .loop/review-wt || true; echo x > out.txt',
+      'cd .loop/review-wt; cd ../../src; echo x > out.txt',
+      'cd .loop/review-wt && cd "$D"; echo x > out.txt',
+      'cd src; echo x > out.txt',
+    ];
+    for (const phase of READ_ONLY_PHASES) {
+      for (const cmd of sure) allowed(sh(cmd, { phase, isDir }));
+      for (const cmd of unsure) blocked(sh(cmd, { phase, isDir }), 'core:read-only');
+    }
+  });
   test('the refusal names the target and says how to write it', () => {
     const d = sh('cd .loop/review-wt\npnpm test > out.txt', { phase: 'review' });
     assert.match(d.reason, /redirect output only into \.loop\/\. "out\.txt" is not known to be there/);

@@ -164,6 +164,23 @@ test('a retro becomes one LEARN item for its action items, and the count starts 
   assert.match(minutes, /Carried out by LEARN-1/);
 });
 
+test('a check that names an action item by its table cell, "A-1 <title>", still closes it', () => {
+  // loop-hub R-03 to R-05: every check came back as "A-1 Name every CI-wiring file …", none
+  // matched the bare id, and eight action items stayed open while each retro printed "None".
+  const S = { extra: [], items: {}, iterations: 1 };
+  applyRetro(S, retroOut({ actions: [{ title: 'A-1 Run lint before pushing', rung: 'lesson', what: 'Add a lesson row', expect: 'no ci:lint', done_when: 'lint exits 0' }, { title: 'A-2: Keep tables whole', rung: 'test', what: 'A test', expect: 'x', done_when: 'y' }] }), { id: 'R-01', kind: 'early', milestone: 'M1', cfg });
+  assert.deepEqual(S.retro.actions.map((a) => [a.id, a.title]), [['A-1', 'Run lint before pushing'], ['A-2', 'Keep tables whole']], "the session's own numbering is not kept in the title");
+  for (const a of S.retro.actions) a.since = '2026-01-01T00:00:00.000Z';
+  const res = applyRetro(S, retroOut({ checks: [
+    { action: 'A-1 Run lint before pushing', verdict: 'worked', decision: 'keep', note: 'held' },
+    { action: 'A-2', verdict: 'no_effect', decision: 'retire', note: 'gone' },
+    { action: 'A-12 not an item', verdict: 'worked', decision: 'keep', note: 'x' },
+  ] }), { id: 'R-02', kind: 'milestone', milestone: 'M1', cfg });
+  assert.deepEqual(S.retro.actions.map((a) => [a.id, a.status]), [['A-1', 'worked'], ['A-2', 'retired']]);
+  assert.deepEqual(res.retro.checks.map((c) => c.action), ['A-1', 'A-2']);
+  assert.match(renderMinutes(res.retro), /## Earlier action items, checked\n\n\| Action[^\n]*\n[^\n]*\n\| A-1 Run lint before pushing \|/);
+});
+
 test('a retro with nothing for the repository queues nothing, except at the end of a milestone', () => {
   const early = applyRetro({ extra: [], items: {} }, retroOut(), { id: 'R-01', kind: 'early', milestone: 'M1', cfg });
   assert.equal(early.learn, null);

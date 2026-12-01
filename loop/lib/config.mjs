@@ -96,7 +96,7 @@ export const DEFAULTS = Object.freeze({
   // its migration is the outage the hold gate exists for. 'wait': run them only once the FIX item
   // is done, for steps that must never act on a red base (a release, a publish).
   postMergeOnRedBase: 'apply',
-  timeouts: { sessionMin: 150, reviewMin: 60, acceptMin: 120, packetMin: 60, retroMin: 45, ciMin: 45, smokeMin: 5 },
+  timeouts: { sessionMin: 150, reviewMin: 60, acceptMin: 120, packetMin: 60, retroMin: 45, ciMin: 45, smokeMin: 5, idleMin: 30 },
   pollMs: 30_000,
   usageLimit: { sleepMin: 30, maxWaitHours: 96 },
   goalMaxTurns: 120,

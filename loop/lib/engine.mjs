@@ -373,9 +373,9 @@ export async function runItem(L, item) {
       s.pendingFix = null;
       if (!r) {
         s.attempts++;
-        s.lastError = `The session ended without a valid .loop/result.json${run?.timedOut ? ' (it timed out)' : ''}. Log: ${run ? path.relative(L.root, run.log) : '?'}`;
+        s.lastError = `The session ended without a valid .loop/result.json${run?.timedOut ? ' (it timed out)' : run?.stalled ? ' (it printed nothing for too long and was ended)' : ''}. Log: ${run ? path.relative(L.root, run.log) : '?'}`;
         L.progress(`${item.id} · build round ${s.rounds} produced no result (attempt ${s.attempts}/${L.cfg.maxAttemptsPerItem})`);
-        L.event('build.round', { item: item.id, round: s.rounds, outcome: 'no-result', pr: s.pr || null, timedOut: !!run?.timedOut });
+        L.event('build.round', { item: item.id, round: s.rounds, outcome: 'no-result', pr: s.pr || null, timedOut: !!run?.timedOut, stalled: !!run?.stalled });
         if (s.attempts >= L.cfg.maxAttemptsPerItem) return finish('failed', s.lastError);
         if (s.pr && forge(L).prView(L, s.pr).state === 'OPEN') s.phase = 'ci';
         save();
@@ -460,14 +460,28 @@ export async function runItem(L, item) {
       // The reviewer starts while CI runs (review.parallelWithCi): it is read-only and pinned to this
       // head, and the merge still needs both CI green on that commit and the approval.
       const head = open ? view.headRefOid : null;
-      const parallel = !!L.cfg.review?.parallelWithCi && !!head;
+      // A head a reviewer already approved (before a STOP cut the CI wait short) is not reviewed again.
+      const approvedBefore = !!head && s.approvedSha === head;
+      const parallel = !!L.cfg.review?.parallelWithCi && !!head && !approvedBefore;
       L.log(`… waiting for CI on PR #${s.pr}${parallel ? ', reviewing meanwhile' : ''}`);
       L.setStatus('ci', item, { pr: s.pr });
       const [ciR, rvR] = await Promise.allSettled([forge(L).waitForPrCi(L, s.pr), parallel ? reviewSession(L, item, s, head) : null]);
       if (ciR.status === 'rejected') throw ciR.reason;
       if (rvR.status === 'rejected') throw rvR.reason;
       const ci = ciR.value;
-      if (ci.kind === 'stopped') return 'stopped';
+      if (ci.kind === 'stopped') {
+        // A STOP during the CI wait never drops a verdict the reviewer already returned: a
+        // 'changes' becomes the next run's fix round, an approve is kept for this head.
+        const rv = rvR.value;
+        if (rv) {
+          const j = judgeReview(rv);
+          if (j.end) return j.end;
+          if (j.fix) Object.assign(s, { pendingFix: j.fix, phase: 'build' });
+          else s.approvedSha = head;
+          save();
+        }
+        return 'stopped';
+      }
       if (!ci.ok && ci.kind === 'merged') return hold('outside-merge', ci.text, outsideMergeAsk(item, s.pr));
       if (!ci.ok && ci.kind === 'closed') {
         Object.assign(s, { pr: null, phase: 'build', lastError: ci.text });
@@ -486,7 +500,7 @@ export async function runItem(L, item) {
         if (s.ciFixes > L.cfg.maxCiFixes) return finish('needs_human', `CI still not green on PR #${s.pr} after ${L.cfg.maxCiFixes} fix rounds`);
         fixes.push({ ...ci, pr: s.pr });
       }
-      let approved = false;
+      let approved = !rv && approvedBefore && ci.ok && ci.sha === head;
       if (rv) {
         const j = judgeReview(rv);
         if (j.end) return j.end;
@@ -636,7 +650,7 @@ export async function runItem(L, item) {
 
     if (s.phase === 'finish') {
       const wasPartial = s.isPartial;
-      Object.assign(s, { pr: null, branch: null, ciSha: null, reviewedSha: null, lastReview: null, ciFixes: 0, reviewRounds: 0, pendingFix: null, hold: null, mergeSha: null, baseBefore: null, treeEqual: null, redBase: null, phase: 'build' });
+      Object.assign(s, { pr: null, branch: null, ciSha: null, reviewedSha: null, approvedSha: null, lastReview: null, ciFixes: 0, reviewRounds: 0, pendingFix: null, hold: null, mergeSha: null, baseBefore: null, treeEqual: null, redBase: null, phase: 'build' });
       if (wasPartial) {
         s.partials++;
         s.notes.push(`merged slice: ${short(s.summary, 300)} — remaining: ${short(s.remaining, 800)}`);

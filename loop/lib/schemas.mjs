@@ -67,7 +67,7 @@ export const RETRO_SCHEMA = {
     },
     checks: {
       type: 'array',
-      items: { type: 'object', properties: { action: str, verdict: { type: 'string', enum: ['worked', 'no_effect', 'too_early'] }, decision: { type: 'string', enum: ['keep', 'revise', 'retire'] }, note: str }, required: ['action', 'verdict', 'decision'] },
+      items: { type: 'object', properties: { action: { type: 'string', pattern: '^A-[0-9]+' }, verdict: { type: 'string', enum: ['worked', 'no_effect', 'too_early'] }, decision: { type: 'string', enum: ['keep', 'revise', 'retire'] }, note: str }, required: ['action', 'verdict', 'decision'] },
     },
     actions: {
       type: 'array',

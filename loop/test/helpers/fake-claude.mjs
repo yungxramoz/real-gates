@@ -5,7 +5,8 @@
 // Step: { mode: ok|limit|crash|transient, guard: "<shell command>", commit: { branch, files, message,
 //         mergeBase }, createPr: { title }, result: {...}, writes: { relPath: content }, structured,
 //         text, initExtra, cost (null: the result carries no cost, as when a session never
-//         reported one) }
+//         reported one), lateResults (n: that many more results after the answer, with no
+//         structured output, the way a background task that finishes later wakes a session) }
 // Placeholders: "$OPEN" = the branch of the newest open PR, "$PR" = the PR of the current branch.
 // Every call also records `work`: what is in .loop/work/ as the session starts, { "<id>/<step>": [names] }.
 // `guard` runs the PreToolUse hook command from the --settings file exactly as Claude Code would.
@@ -127,4 +128,5 @@ try {
 }
 
 emit({ type: 'result', subtype: 'success', is_error: false, result: step.text ?? 'done', structured_output: step.structured, num_turns: 3, ...(step.cost === null ? {} : { total_cost_usd: step.cost ?? 0.01 }) });
+for (let i = 1; i <= (step.lateResults || 0); i++) emit({ type: 'result', subtype: 'success', is_error: false, result: `woken again (${i})`, num_turns: 2, ...(step.cost === null ? {} : { total_cost_usd: (step.cost ?? 0.01) + i }) });
 process.exit(0);

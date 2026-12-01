@@ -85,6 +85,13 @@ try {
     cfg,
     rel: (p) => repoRelative(root, p),
     cwd: repoRelative(root, cwd),
+    isDir: (rel) => {
+      try {
+        return fs.statSync(path.join(root, rel)).isDirectory();
+      } catch {
+        return false;
+      }
+    },
     isOnBase: (rel) => {
       if (!onBase.has(rel)) onBase.set(rel, spawnSync('git', ['cat-file', '-e', `origin/${cfg.base}:${rel}`], { cwd: root, stdio: 'ignore', windowsHide: true }).status === 0);
       return onBase.get(rel);

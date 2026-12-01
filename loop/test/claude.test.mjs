@@ -36,7 +36,8 @@ test('never passes --bare or a bypass mode', () => {
 
 test('read-only phase gets disallowedTools and json-schema', () => {
   const a = args({ phase: 'review', schema: REVIEW_SCHEMA });
-  assert.equal(val(a, '--disallowedTools'), 'Edit,Write,MultiEdit,NotebookEdit');
+  // Write and Edit stay: the guard holds them to the step's folders under .loop/
+  assert.equal(val(a, '--disallowedTools'), 'NotebookEdit');
   assert.deepEqual(JSON.parse(val(a, '--json-schema')), REVIEW_SCHEMA);
   // the variadic --disallowedTools must be followed by another flag, not swallow the schema
   assert.match(a[a.indexOf('--disallowedTools') + 2], /^--/);
@@ -99,6 +100,52 @@ test('structured_output is returned', async () => {
   assert.deepEqual(r.structured, { verdict: 'approve', blocking: [], summary: 'ok' });
   assert.equal(r.init.subtype, 'init');
   assert.ok(sb.calls()[0].args.includes('--json-schema'));
+});
+
+test('a result that comes after the answer does not replace it', async () => {
+  // loop-hub session 093: approve, approve, then a third result with no structured output, so
+  // the runner saw no verdict, reviewed again, and lost that review's 'changes' to a STOP.
+  const sb = makeSandbox();
+  boxes.push(sb);
+  const { ctx } = ctxFor(sb);
+  sb.queue({ structured: { verdict: 'changes', blocking: [], summary: 'fix it' }, text: 'the answer', cost: 1, lateResults: 2 });
+  const r = await runClaudeOnce(ctx, { prompt: 'x', phase: 'review', item: { id: 'A1' }, timeoutMin: 1, schema: REVIEW_SCHEMA });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.structured, { verdict: 'changes', blocking: [], summary: 'fix it' });
+  assert.equal(r.text, 'the answer');
+  assert.equal(r.turns, 3 + 2 + 2, 'turns are counted over every result');
+  assert.equal(r.cost, 3, 'the cost is the last, cumulative one');
+});
+
+test('time the machine was asleep does not count against the session', async () => {
+  // The runner's own clock stalls while the machine sleeps; here a busy wait plays the sleep.
+  const sb = makeSandbox();
+  boxes.push(sb);
+  const { ctx, logs } = ctxFor(sb);
+  ctx.cfg = { ...sb.cfg, timeouts: { ...sb.cfg.timeouts, tickMs: 50, sleepGapMs: 600 } };
+  sb.queue({ sleepMs: 4000, text: 'woke up and finished' });
+  const run = runClaudeOnce(ctx, { prompt: 'x', phase: 'build', item: { id: 'A1' }, timeoutMin: 3 / 60 });
+  await new Promise((r) => setTimeout(r, 300));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // the machine "sleeps" 3 s
+  const r = await run;
+  assert.equal(r.timedOut, false, 'without the sleep the 3 s deadline would have ended it');
+  assert.equal(r.ok, true);
+  assert.ok(r.sleptMs >= 2000, `slept ${r.sleptMs} ms`);
+  assert.ok(logs.some((l) => /was asleep/.test(l)));
+});
+
+test('a session that prints nothing for idleMin is ended as stalled, long before its timeout', async () => {
+  const sb = makeSandbox();
+  boxes.push(sb);
+  const { ctx } = ctxFor(sb);
+  ctx.cfg = { ...sb.cfg, timeouts: { ...sb.cfg.timeouts, tickMs: 50, idleMin: 1.5 / 60 } };
+  sb.queue({ sleepMs: 30_000, text: 'never seen' });
+  const started = Date.now();
+  const r = await runClaudeOnce(ctx, { prompt: 'x', phase: 'accept', item: { id: 'M1' }, timeoutMin: 1 });
+  assert.equal(r.stalled, true);
+  assert.equal(r.timedOut, false);
+  assert.equal(r.ok, false);
+  assert.ok(Date.now() - started < 20_000);
 });
 
 test('crash without result is not ok', async () => {

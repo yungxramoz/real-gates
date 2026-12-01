@@ -23,7 +23,8 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
  * ctx: { phase, item, branch, cfg, rel(path) -> repo-relative path | null, isOnBase(rel) -> bool,
  *        projectRules: compiled rows, packs?: pack modules (default: the ones cfg.guard.packs names),
  *        cwd?: the session's working folder relative to the repository ('' at its root, null when
- *        outside it; left out means the root) }
+ *        outside it; left out means the root), isDir?(rel) -> bool: a folder of the repository
+ *        exists (left out: none is known to) }
  */
 export function decide(event, ctx) {
   const tool = String(event?.tool_name || '');
@@ -124,7 +125,7 @@ function decideShell(cmd, ctx) {
 
 // Tested against a line or a command that went through normalizeShell, so `git -C . restore` is
 // `git restore` here.
-const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b.*\s(-[A-Za-z]*i|--in-place)|\bperl\b.*\s-[A-Za-z]*i|\bfind\b.*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
+const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b[^;|&\n]*\s(-[A-Za-z]*i(?![A-Za-z])|--in-place)|\bperl\b[^;|&\n]*\s-[A-Za-z]*i|\bfind\b[^;|&\n]*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
 const REDIRECT = /(&>>?|>>?&?|>\|)\s*([^\s<>|;&]+)/g;
 /** Options of gh and git commit whose value is a text, never a path. */
 const MESSAGE_OPTION = /^(-m|--message|-b|--body|-t|--title|--notes)$/;
@@ -137,10 +138,17 @@ const noFile = (t) => /^(\/dev\/null|\$null|NUL)$/i.test(t);
 /** A path this cannot read: it holds a variable, a substitution or a home folder. */
 const unreadable = (w) => /[$`]|^~/.test(w);
 /** A here-document handed to one of these is text for it, not a script. */
-const takesText = (words) => {
+const takesText = (words, code = false) => {
   const w = words.filter((x) => x.text !== '{').map((x) => x.text);
-  return /^(cat|tee|gh)$/.test(w[0] || '') || (w[0] === 'git' && w.includes('commit') && !w.some((x) => x === 'apply' || x === 'am'));
+  return /^(cat|tee|gh)$/.test(w[0] || '') || (w[0] === 'git' && w.includes('commit') && !w.some((x) => x === 'apply' || x === 'am')) || (code && runsCode(w));
 };
+/** An interpreter that runs JavaScript or Python, not shell: what it is handed is its code. */
+const CODE_RUNNER = /^(node|deno|bun|python|python3|py)(\.exe)?$/i;
+const runsCode = (w) => CODE_RUNNER.test(w[0] || '');
+/** The option whose value is a program for that interpreter: node -e '…', python -c '…'. */
+const CODE_OPTION = /^(-e|--eval|-p|--print|-c)$/;
+/** Commands a pipe may hand an interpreter's output to without running it as shell. */
+const PIPE_READERS = new Set(['tail', 'head', 'grep', 'sort', 'uniq', 'wc', 'cat', 'cut', 'jq', 'tee']);
 
 /**
  * A line of plain shell as its commands, each with its words, the targets of its redirects and
@@ -149,7 +157,7 @@ const takesText = (words) => {
  * text. The body of a here-document is left out where it is data (see takesText); every other
  * here-document makes the line not plain.
  */
-export function readPlainShell(source) {
+export function readPlainShell(source, { code = false } = {}) {
   const s = String(source).replace(/\r\n/g, '\n');
   if (s.includes('\r')) return null;
   const commands = [];
@@ -172,7 +180,7 @@ export function readPlainShell(source) {
     wordEnd();
     if (target) return false; // a redirect without a target
     if (sep === '|') cur.piped = true;
-    if (afterPipe) cur.piped = true;
+    if (afterPipe) cur.piped = cur.fromPipe = true;
     cur.after = sep;
     if (cur.words.length || cur.targets.length) commands.push(cur);
     else if (sep === '|' || afterPipe) return false;
@@ -296,7 +304,11 @@ export function readPlainShell(source) {
   if (!commandEnd('')) return null;
   if (pending) return null;
   // A here-document's text must not travel on: with a pipe anywhere on the line it is not plain.
-  if (commands.some((c) => c.hereDoc) && commands.some((c) => c.piped || (c.hereDoc && !takesText(c.words)))) return null;
+  // Read as code (`code`), an interpreter's output may go on to a command that only reads it.
+  if (commands.some((c) => c.hereDoc)) {
+    const pipeOk = (c) => !c.piped || (code && (c.fromPipe ? PIPE_READERS.has(c.words[0]?.text) : runsCode(c.words.map((x) => x.text))));
+    if (commands.some((c) => !pipeOk(c) || (c.hereDoc && !takesText(c.words, code)))) return null;
+  }
   return commands;
 }
 
@@ -475,7 +487,9 @@ const isRelative = (t) => !/^([\\/]|[A-Za-z]:)/.test(t) && !unreadable(t);
  * it is outside or unknown).
  */
 export function shellWritesOutsideLoop(cmd, ctx) {
-  const plain = readPlainShell(cmd);
+  // A here-document or an -e/-c argument handed to node or python is that program's code: its
+  // `=>` and `>` are no redirects. What the program does is not looked at (see above).
+  const plain = readPlainShell(cmd, { code: true });
   if (!plain) {
     const flat = normalizeShell(cmd);
     // `$(cmd 2>&1)`: the bracket that closes a substitution is not part of the target
@@ -504,6 +518,11 @@ export function shellWritesOutsideLoop(cmd, ctx) {
   let dirs = [/\bCDPATH\b/.test(cmd) ? null : start]; // with CDPATH set, cd goes somewhere this cannot see
   let passed = new Set(dirs);
   let skippable = false; // a `||` earlier in this list: what follows it may not run at all
+  // A cd that heads its list (nothing before it can fail and skip it) into a folder that exists
+  // has certainly run, so the folder stays certain past a \`;\` or a line break:
+  // \`cd wt && pnpm build > ../b.txt; pnpm test > ../t.txt\` writes both under wt/..
+  let heads = true; // every command so far in this list was a certain cd
+  let sure = null; // the folder a certain cd in this list moved to
   const lands = (t) => namesLoop(t) || (isRelative(t) && dirs.every((d) => d !== null && /^\.loop\//.test(cleanPath(path.posix.join(d, t)))));
   for (const c of plain) {
     for (const t of c.targets) if (!lands(t)) return t;
@@ -515,7 +534,8 @@ export function shellWritesOutsideLoop(cmd, ctx) {
     const tee = run[0] && !run[0].quoted && (run[0].text === 'tee' || RUNS_NEXT.has(run[0].text)) ? run.findIndex((w) => !w.quoted && w.text === 'tee') : -1;
     if (tee >= 0) for (const a of run.slice(tee + 1).filter((w) => w.quoted || !w.text.startsWith('-'))) if (!lands(a.text)) return a.text;
     if (!textIsText) {
-      for (const w of words.filter((x) => x.quoted)) {
+      const program = runsCode(words.map((x) => x.text)) ? words.filter((x, i) => i > 0 && x.quoted && CODE_OPTION.test(words[i - 1].text)) : [];
+      for (const w of words.filter((x) => x.quoted && !program.includes(x))) {
         const hit = [...w.text.matchAll(REDIRECT)].filter((m) => !(m[1].endsWith('&') && /^(\d+|-)$/.test(m[2]))).map((m) => m[2]).find((t) => !namesLoop(t));
         if (hit) return hit;
       }
@@ -535,6 +555,9 @@ export function shellWritesOutsideLoop(cmd, ctx) {
       };
       const there = dirs.map(into);
       for (const d of there) passed.add(d);
+      const certain = heads && !skippable && !c.piped && there.length === 1 && there[0] !== null && !!ctx.isDir?.(there[0]);
+      sure = certain ? there[0] : null;
+      heads = certain;
       // In a pipe the cd runs in a subshell and changes nothing for what follows. After a `||` in
       // the same list it may have been skipped (`true || cd x && …`): both folders are possible.
       if (c.after === '&&' && !c.piped) dirs = skippable ? [...new Set([...dirs, ...there])] : there;
@@ -543,11 +566,15 @@ export function shellWritesOutsideLoop(cmd, ctx) {
       // only known as a variable ($X ..). A word like these as an argument costs the certainty too.
       dirs = [null];
       passed.add(null);
-    }
+      sure = null;
+      heads = false;
+    } else heads = false;
     if (c.after !== '&&' && c.after !== '|') {
-      dirs = [...passed];
+      dirs = sure !== null && c.after !== '||' && c.after !== '&' ? [sure] : [...passed];
       passed = new Set(dirs);
       skippable = c.after === '||';
+      heads = true;
+      sure = null;
     }
   }
   return null;
@@ -566,7 +593,9 @@ export function isProtected(rel, ctx) {
 
 function decideEdit(file, ctx) {
   const rel = ctx.rel(file);
-  if (READ_ONLY_PHASES.has(ctx.phase) && !(rel && /^\.loop\//.test(rel))) return no('core:read-only', `the ${ctx.phase} step may only write under .loop/.`);
+  // A read-only step writes its notes, probe scripts and evidence with the file tools, so it needs
+  // no shell tricks for them: only into its working folder, the screenshots and the packets.
+  if (READ_ONLY_PHASES.has(ctx.phase) && !(rel && /^\.loop\/(work|shots|reviews)\//.test(rel))) return no('core:read-only', `the ${ctx.phase} step may only write under .loop/work/, .loop/shots/ or .loop/reviews/.`);
   if (rel === null) return ok; // outside the repository: scratch files
   if (/^loop\/patches\/[^/]+$/.test(rel) && ctx.isOnBase(rel)) return no('core:patch-frozen', `this runner patch is already on ${ctx.cfg.base} and waits for the owner. Write a new patch file instead.`);
   if (isProtected(rel, ctx)) return no('core:protected-path', `${rel} is part of the harness or the owner's; the loop cannot change it. A runner change ships as a new file in loop/patches/.`);

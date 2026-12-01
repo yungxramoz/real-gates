@@ -2,7 +2,7 @@
 
 Milestone **{{MILESTONE}}** is finished as far as the loop can take it. Write the owner's "come
 look" page. The loop does not wait for them: it carries on with the next milestone. You are
-read-only: you have no file-editing tools; the evidence goes where step 2 says. Anything else you
+read-only: the file tools write only into your working folder and where step 2 puts the evidence. Anything else you
 need to write goes into `{{WORK}}/`, your working folder, which the runner removes when the
 packet is written. Every other file under `.loop/` is the runner's.
 

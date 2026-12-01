@@ -168,7 +168,16 @@ export async function packMilestones(L, only) {
       a.rounds++;
       a.sha = sha; // what this round's build is: the packet reuses it only while the base is still this
       L.store.save();
-      const res = await acceptSession(L, m, a.rounds, sha, plan);
+      let res = await acceptSession(L, m, a.rounds, sha, plan);
+      // A session that gave no verdict (it stalled, crashed or ran out of time) found nothing: it
+      // is run again, once. Counting it as a failed round would spend a round on no evidence and
+      // queue a fix item that has none (loop-hub M4: the hang took round 1, so the fixes of
+      // round 2 were never tested again).
+      if (!res && !L.stopRequested() && !L.budgetExceeded()) {
+        L.progress(`${m} · acceptance round ${a.rounds} gave no verdict — running it again`);
+        L.event('acceptance.no_verdict', { milestone: m, round: a.rounds });
+        res = await acceptSession(L, m, a.rounds, sha, plan);
+      }
       // A stop or a spent budget ends the run after this step, not instead of its result: a round
       // that gave a verdict is recorded first. Dropping it would leave the round counted and
       // nothing known, and the next run would pack the milestone as "not re-accepted". Only a
@@ -179,19 +188,25 @@ export async function packMilestones(L, only) {
         L.store.save();
         return {};
       }
+      if (!res) {
+        a.rounds--; // the round is given back: nothing was judged
+        L.store.save();
+        L.ownerAction(m, `Milestone ${m}: the acceptance session gave no verdict twice on ${sha.slice(0, 7)} (see the last accept logs in .loop/logs/). Check that the merged ${L.cfg.base} installs and starts${onSite ? ' and that the dev site answers' : ''}, then re-run the loop: acceptance for ${m} runs first.`);
+        L.progress(`${m} · acceptance gave no verdict twice — the run stops for the owner`);
+        return { stop: `acceptance for ${m} gave no verdict twice` };
+      }
       // what only the owner can do, from a round that passed as much as from one that failed
-      for (const x of res?.owner || []) L.ownerAction(m, x);
-      if (res?.pass) {
+      for (const x of res.owner || []) L.ownerAction(m, x);
+      if (res.pass) {
         a.passed = true;
         L.progress(`${m} · acceptance round ${a.rounds} ${where}: **pass**`);
         L.event('acceptance.round', { milestone: m, round: a.rounds, mode, places, pass: true, failures: 0 });
         L.store.save();
         if (ending) return {};
       } else {
-        const failures = (res?.failures || []).slice(0, 8);
+        const failures = res.failures.slice(0, 8);
         // what acceptance found counts against the action items being measured: no review signal names it
         if (failures.length) noteAcceptanceFailed(S, m, a.rounds);
-        if (!res) failures.push({ title: `Acceptance run for ${m} produced no verdict`, scope: onSite ? 'Re-run the milestone acceptance; check the dev deployment and the health endpoint first.' : 'Re-run the milestone acceptance; check that the merged base installs and starts first.' });
         const items = planned(L, m); // before the fix items below join the milestone
         failures.forEach((f, i) =>
           L.store.addExtra({ kind: 'fix', id: `ACC-${m}-${a.rounds}-${i + 1}`, milestone: m, title: short(f.title || 'acceptance failure', 120), scope: short(`${f.scope || ''} Evidence: ${f.evidence || '-'}${f.relatedItem ? ` (related: ${f.relatedItem})` : ''}`, 1200), refs: [`.loop/accept-${m}.json`, 'docs/REQUIREMENTS.md', 'loop/prompts/learn.md'], type: acceptTypeName(L.cfg, items, f.relatedItem), dependsOn: [] }),

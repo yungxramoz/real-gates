@@ -98,3 +98,41 @@ test('an approval while CI turns red does not merge: CI gets its fix round and t
   assert.equal(sb.state().items.A1.status, 'done');
   assert.deepEqual(sb.calls().map((c) => c.phase), ['smoke', 'build', 'review', 'build', 'review', 'packet']);
 });
+
+test("a STOP during the CI wait keeps the reviewer's 'changes': the next run starts with its fix round", async () => {
+  // loop-hub E6-2: the review returned 'changes' 4 s before a STOP, the verdict was dropped, a fresh
+  // review of the same head approved, and the defect merged.
+  const sb = box({ config: { review: { parallelWithCi: true }, timeouts: { ciMin: 1 } } }); // CI pends until the STOP
+  sb.setGhState((s) => (s.ciQueue = ['pending']));
+  const [build, approve] = happyItem('A1');
+  sb.queue(smokeStep(), build, { ...changes(), writes: { '.loop/STOP': 'Break.' } });
+  let r = await sb.run();
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const a = sb.state().items.A1;
+  assert.equal(a.pendingFix?.kind, 'review', 'the findings are the next round, not lost');
+  assert.equal(a.reviewRounds, 1);
+  assert.match(sb.file('.loop/PROGRESS.md'), /review round 1 on PR #1: \*\*changes\*\*/);
+  fs.rmSync(`${sb.root}/.loop/STOP`);
+  sb.queue(smokeStep(), fixRound('A1'), approve);
+  r = await sb.run();
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(sb.state().items.A1.status, 'done');
+  assert.deepEqual(sb.calls().map((c) => c.phase), ['smoke', 'build', 'review', 'smoke', 'build', 'review', 'packet'], 'no second review of the head that got changes');
+});
+
+test('a STOP during the CI wait keeps an approval: that head is not reviewed again', async () => {
+  const sb = box({ config: { review: { parallelWithCi: true }, timeouts: { ciMin: 1 } } }); // CI pends until the STOP
+  sb.setGhState((s) => (s.ciQueue = ['pending']));
+  const [build, approve] = happyItem('A1');
+  sb.queue(smokeStep(), build, { ...approve, writes: { '.loop/STOP': 'Break.' } });
+  let r = await sb.run();
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(sb.state().items.A1.status, 'in_progress');
+  fs.rmSync(`${sb.root}/.loop/STOP`);
+  sb.setGhState((s) => (s.ci[s.prs[1].headRefOid] = 'success'));
+  sb.queue(smokeStep());
+  r = await sb.run();
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(sb.state().items.A1.status, 'done');
+  assert.deepEqual(sb.calls().map((c) => c.phase), ['smoke', 'build', 'review', 'smoke', 'packet']);
+});

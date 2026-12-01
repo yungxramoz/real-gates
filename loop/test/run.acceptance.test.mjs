@@ -174,3 +174,51 @@ test('after the last acceptance round the packet waits for the fix items and say
     server.close();
   }
 });
+
+/** A milestone with one screen, accepted on a dev site that serves the merged base. */
+async function siteBox() {
+  const sb = box({ backlog: { milestones: ['M1'], items: [{ id: 'U1', milestone: 'M1', title: 'screen', ui: true }] } });
+  const server = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ commit: sb.originGit('rev-parse', 'develop'), db: 'ok' }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const cfgFile = path.join(sb.root, 'loop', 'loop.config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  cfg.deploy.devUrl = `http://127.0.0.1:${server.address().port}`;
+  fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+  return { sb, close: () => server.close() };
+}
+
+test('an acceptance session with no verdict is run again, not counted as a failed round', async () => {
+  const { sb, close } = await siteBox();
+  try {
+    sb.queue(smokeStep(), happyItem('U1', { ui: true }), { text: 'stalled, no structured result' }, { structured: { pass: true, failures: [], summary: 'good' } }, { structured: { markdown: '# M1\n', screenshots: [] } });
+    const r = await sb.run();
+    assert.equal(r.code, 0, r.stderr);
+    const st = sb.state();
+    assert.deepEqual([st.accept.M1.rounds, st.accept.M1.passed], [1, true], 'the empty session took no round');
+    assert.equal(st.extra.length, 0, 'no fix item without evidence');
+    assert.deepEqual(sb.calls().map((c) => c.phase), ['smoke', 'build', 'review', 'accept', 'accept', 'packet']);
+    assert.deepEqual(events(sb, 'acceptance.no_verdict').map((e) => e.round), [1]);
+  } finally {
+    close();
+  }
+});
+
+test('acceptance with no verdict twice gives its round back and stops for the owner', async () => {
+  const { sb, close } = await siteBox();
+  try {
+    sb.queue(smokeStep(), happyItem('U1', { ui: true }), { text: 'nothing' }, { text: 'nothing again' });
+    const r = await sb.run();
+    assert.equal(r.code, 0, r.stderr);
+    const st = sb.state();
+    assert.equal(st.accept.M1.rounds, 0);
+    assert.equal(st.extra.length, 0);
+    assert.deepEqual(st.packed, []);
+    assert.match(sb.file('.loop/OWNER-ACTIONS.md'), /gave no verdict twice/);
+    assert.match(sb.file('.loop/REPORT.md'), /acceptance for M1 gave no verdict twice/);
+  } finally {
+    close();
+  }
+});
