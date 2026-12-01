@@ -1,0 +1,229 @@
+#!/usr/bin/env node
+// Start the app under test on a free port and stop it again, whole process tree included.
+//
+// Loop sessions used to do this by hand: pick a port, start the server in the background, poll
+// it, find the process with netstat and end it with taskkill. In loop-hub that was 147 server
+// starts, 128 kill commands, 62 netstat calls and 36 "port in use" errors in the build sessions
+// alone. One helper does it the same way every time, on Windows, macOS and Linux.
+//
+//   node loop/scripts/serve.mjs start --dir <folder> [--cwd <app folder>] [--ready /path]
+//                                     [--marker <text>] [--timeout <s>] -- <command…>
+//     Picks a free port, starts <command…> in <app folder> with PORT set to it, writes its output
+//     to <folder>/serve.log and waits until http://127.0.0.1:<port><ready> answers (with <marker>
+//     in the body, when given). Prints `url=http://127.0.0.1:<port>` and records the process in
+//     <folder>/serve.json. Exit 1, with the end of the log, when it stops or does not answer.
+//   node loop/scripts/serve.mjs stop --dir <folder>
+//     Ends the process recorded in <folder>/serve.json and everything it started, then waits until
+//     the port is free. Nothing recorded is not an error.
+//
+// <folder> is best the session's working folder under .loop/work/.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const WIN = process.platform === 'win32';
+
+export function parseArgs(argv) {
+  const cut = argv.indexOf('--');
+  const own = cut < 0 ? argv : argv.slice(0, cut);
+  const o = { action: own[0], command: cut < 0 ? [] : argv.slice(cut + 1), ready: '/', timeout: 90 };
+  for (let i = 1; i < own.length; i++) {
+    const k = own[i].replace(/^--/, '');
+    if (['dir', 'cwd', 'ready', 'marker', 'timeout'].includes(k)) o[k] = own[++i];
+    else throw new Error(`unknown option ${own[i]}`);
+  }
+  o.timeout = Number(o.timeout) || 90;
+  return o;
+}
+
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+
+function get(url) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: 3000 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => {
+        if (body.length < 2_000_000) body += d;
+      });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
+
+const portFree = (port) =>
+  new Promise((resolve) => {
+    const sock = net.connect({ port, host: '127.0.0.1' });
+    sock.once('connect', () => {
+      sock.destroy();
+      resolve(false);
+    });
+    sock.once('error', () => resolve(true));
+  });
+
+/** End a process and everything it started. */
+export function killTree(pid) {
+  if (!pid || pid < 2) return;
+  if (WIN) {
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    return;
+  }
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, 'SIGKILL');
+    } catch {}
+  }
+}
+
+/**
+ * The process listening on <port>, on Windows. There the shell that started the server can end
+ * before the server does, which leaves the server outside the recorded pid's tree. Elsewhere the
+ * process group is enough: null.
+ */
+export function portOwner(port) {
+  if (!WIN) return null;
+  const r = spawnSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true });
+  for (const line of (r.stdout || '').split(/\r?\n/)) {
+    const f = line.trim().split(/\s+/);
+    // A listening row has no remote end. Its state word is in the system's language (LISTENING,
+    // ABHÖREN, …), so it is not what is matched.
+    if (f.length >= 5 && f[1].endsWith(`:${port}`) && /^(0\.0\.0\.0|\[::\]):0$/.test(f[2])) return Number(f[4]) || null;
+  }
+  return null;
+}
+
+const tail = (file, n = 30) => {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n').slice(-n).join('\n');
+  } catch {
+    return '(no output)';
+  }
+};
+
+export async function start(o) {
+  if (!o.dir) throw new Error('--dir is required');
+  if (!o.command.length) throw new Error('the command to start goes after --');
+  fs.mkdirSync(o.dir, { recursive: true });
+  const record = path.join(o.dir, 'serve.json');
+  if (fs.existsSync(record)) await stop(o); // a server this folder started before is ended first
+  const port = await freePort();
+  const log = path.join(o.dir, 'serve.log');
+  const out = fs.openSync(log, 'w');
+  // On Windows a command like `pnpm` is a .cmd file, which only a shell starts.
+  const child = spawn(WIN ? o.command.join(' ') : o.command[0], WIN ? [] : o.command.slice(1), {
+    cwd: o.cwd || process.cwd(),
+    env: { ...process.env, PORT: String(port) },
+    stdio: ['ignore', out, out],
+    detached: !WIN, // its own process group on POSIX, which stop ends as a whole
+    shell: WIN,
+    windowsHide: true,
+  });
+  child.unref();
+  fs.closeSync(out);
+  const url = `http://127.0.0.1:${port}`;
+  const rec = { pid: child.pid, port, url, log, command: o.command.join(' '), at: new Date().toISOString() };
+  fs.writeFileSync(record, JSON.stringify(rec, null, 2));
+  let exited = null;
+  child.on('exit', (code) => (exited = code ?? 'signal'));
+  const deadline = Date.now() + o.timeout * 1000;
+  while (Date.now() < deadline) {
+    if (exited !== null && !portOwner(port)) {
+      fs.rmSync(record, { force: true });
+      return { ok: false, text: `the server stopped (exit ${exited}) before it answered on ${url}. The end of ${log}:\n${tail(log)}` };
+    }
+    const res = await get(url + o.ready);
+    if (res && (!o.marker || res.body.includes(o.marker))) {
+      const owner = portOwner(port);
+      if (owner) fs.writeFileSync(record, JSON.stringify({ ...rec, owner }, null, 2));
+      return { ok: true, url, port, pid: child.pid, log };
+    }
+    await sleep(300);
+  }
+  killTree(child.pid);
+  killTree(portOwner(port));
+  fs.rmSync(record, { force: true });
+  return { ok: false, text: `nothing answered on ${url}${o.ready}${o.marker ? ` with "${o.marker}"` : ''} within ${o.timeout} s; it was stopped. The end of ${log}:\n${tail(log)}` };
+}
+
+export async function stop(o) {
+  if (!o.dir) throw new Error('--dir is required');
+  const record = path.join(o.dir, 'serve.json');
+  let r;
+  try {
+    r = JSON.parse(fs.readFileSync(record, 'utf8'));
+  } catch {
+    return { ok: true, text: 'nothing was running' };
+  }
+  killTree(r.pid);
+  if (r.owner && r.owner !== r.pid) killTree(r.owner);
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline && (alive(r.pid) || !(await portFree(r.port)))) {
+    killTree(portOwner(r.port)); // whatever still holds the port, on Windows
+    await sleep(200);
+  }
+  fs.rmSync(record, { force: true });
+  const free = await portFree(r.port);
+  return { ok: free, text: free ? `stopped; port ${r.port} is free` : `port ${r.port} is still in use after stopping process ${r.pid}` };
+}
+
+const USAGE = 'usage: serve.mjs start --dir <folder> [--cwd <app>] [--ready /path] [--marker text] [--timeout s] -- <command…>\n       serve.mjs stop --dir <folder>\n';
+
+async function main() {
+  let o;
+  try {
+    o = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    process.stderr.write(`${e.message}\n${USAGE}`);
+    process.exit(2);
+  }
+  try {
+    if (o.action === 'start') {
+      const r = await start(o);
+      if (!r.ok) {
+        process.stderr.write(r.text + '\n');
+        process.exit(1);
+      }
+      process.stdout.write(`url=${r.url}\nport=${r.port}\npid=${r.pid}\nlog=${r.log}\n`);
+      process.exit(0);
+    }
+    if (o.action === 'stop') {
+      const r = await stop(o);
+      process.stdout.write(r.text + '\n');
+      process.exit(r.ok ? 0 : 1);
+    }
+  } catch (e) {
+    process.stderr.write(`${e.message}\n${USAGE}`);
+    process.exit(1);
+  }
+  process.stderr.write(USAGE);
+  process.exit(2);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

@@ -1,0 +1,81 @@
+// loop/scripts/serve.mjs: the app under test starts on a free port and stops with its whole tree.
+
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'serve.mjs');
+const tmps = [];
+after(() => tmps.forEach((t) => fs.rmSync(t, { recursive: true, force: true })));
+const tmp = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-serve-'));
+  tmps.push(d);
+  return d;
+};
+const run = (...args) => spawnSync(process.execPath, [SERVE, ...args], { encoding: 'utf8', timeout: 60_000 });
+const listening = (port) =>
+  new Promise((resolve) => {
+    const s = net.connect({ port, host: '127.0.0.1' });
+    s.once('connect', () => (s.destroy(), resolve(true)));
+    s.once('error', () => resolve(false));
+  });
+
+// A server that also starts a child of its own: stop must end both.
+const SERVER = `import http from 'node:http';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+fs.writeFileSync('child.pid', String(child.pid));
+http.createServer((req, res) => res.end('hello from the build under test')).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('listening on ' + process.env.PORT));
+`;
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+
+test('start answers on a free port with the marker, and stop ends the server and what it started', async () => {
+  const app = tmp();
+  const dir = path.join(tmp(), 'work');
+  fs.writeFileSync(path.join(app, 'server.mjs'), SERVER);
+  const s = run('start', '--dir', dir, '--cwd', app, '--marker', 'build under test', '--', 'node', 'server.mjs');
+  assert.equal(s.status, 0, s.stderr);
+  const port = Number(s.stdout.match(/^port=(\d+)$/m)[1]);
+  assert.match(s.stdout, new RegExp(`^url=http://127\\.0\\.0\\.1:${port}$`, 'm'));
+  assert.ok(await listening(port));
+  assert.match(fs.readFileSync(path.join(dir, 'serve.log'), 'utf8'), /listening on/);
+  const child = Number(fs.readFileSync(path.join(app, 'child.pid'), 'utf8'));
+  assert.ok(alive(child));
+
+  const t = run('stop', '--dir', dir);
+  assert.equal(t.status, 0, t.stdout + t.stderr);
+  assert.match(t.stdout, new RegExp(`port ${port} is free`));
+  assert.equal(await listening(port), false);
+  for (let i = 0; i < 25 && alive(child); i++) await new Promise((r) => setTimeout(r, 200));
+  assert.equal(alive(child), false, 'the server\'s own child is gone too');
+  assert.equal(fs.existsSync(path.join(dir, 'serve.json')), false);
+  assert.match(run('stop', '--dir', dir).stdout, /nothing was running/);
+});
+
+test('a server that dies before it answers fails start with the end of its log', () => {
+  const app = tmp();
+  fs.writeFileSync(path.join(app, 'bad.mjs'), "console.error('Error: missing build, run the build first'); process.exit(3);\n");
+  const s = run('start', '--dir', path.join(tmp(), 'w'), '--cwd', app, '--timeout', '20', '--', 'node', 'bad.mjs');
+  assert.equal(s.status, 1);
+  assert.match(s.stderr, /stopped \(exit 3\) before it answered/);
+  assert.match(s.stderr, /missing build, run the build first/);
+});
+
+test('without a command or a folder it says how to use it', () => {
+  assert.equal(run('start', '--dir', tmp()).status, 1);
+  assert.equal(run('nonsense').status, 2);
+});

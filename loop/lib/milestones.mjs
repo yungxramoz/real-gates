@@ -64,6 +64,21 @@ function targetNote(L, plan, sha) {
   return `Nothing is deployed for this project: you test the merged \`${L.cfg.base}\` itself, at commit ${commit}, the way step 2 says.${many}`;
 }
 
+/**
+ * What the reviewers of these items noticed and let through as non-blocking. In loop-hub four of
+ * the twelve items that later failed acceptance had the defect in such a note, so acceptance is
+ * told to check each one.
+ */
+export function reviewNotes(L, items) {
+  const notes = (i) => {
+    const n = L.store.st(i.id).reviewNotes;
+    return (Array.isArray(n) ? n : []).filter((x) => typeof x === 'string' && x.trim()).map((x) => `- **${i.id}**: ${short(x, 400)}`);
+  };
+  const rows = items.flatMap(notes);
+  if (!rows.length) return '';
+  return `## What the reviewers noted but did not block: check each\n\nA reviewer saw these and let the item merge. Check every one that is about behaviour against the product: one that is a real defect is a failure like any other. Style notes need nothing.\n\n${rows.slice(0, 40).join('\n')}`;
+}
+
 async function acceptSession(L, m, round, sha, plan) {
   const items = delivered(L, m);
   const prevFile = path.join(L.paths.run, `accept-${m}.json`);
@@ -81,7 +96,8 @@ async function acceptSession(L, m, round, sha, plan) {
     WORK: L.work.path(m, 'accept'),
     GUARD_RULES: readOnlyRules(L.work.path(m, 'accept')),
     ITEM_TABLE: items.map((i) => `- ${i.id} · ${i.title} · ${L.store.st(i.id).status} · refs: ${(i.refs || []).join('; ')}`).join('\n'),
-    PREVIOUS: prev?.failures?.length ? `## The previous round failed on these — verify each is fixed\n\n\`\`\`json\n${JSON.stringify(prev.failures, null, 2)}\n\`\`\`` : '',
+    REVIEW_NOTES: reviewNotes(L, items),
+    PREVIOUS: prev?.failures?.length ?`## The previous round failed on these — verify each is fixed\n\n\`\`\`json\n${JSON.stringify(prev.failures, null, 2)}\n\`\`\`` : '',
   }, { cases: casesOf(L, plan) }));
   L.setStatus('accept', { id: m, title: `acceptance ${m} round ${round}` });
   const cond = `The milestone acceptance described in .loop/current-task.md is complete: every user journey of milestone ${m} was exercised the way that file says and the structured result lists every failure (pass true only if there are none).`;

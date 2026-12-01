@@ -51,7 +51,9 @@ runner's.
    will deliver: a test whose title contains the AC ID, an end-to-end journey, a screenshot, a
    command. Add the screens a user will see and the states each must handle (empty, loading, error,
    full, the smallest supported width). The reviewer grades the PR against this contract, and CI checks that every AC ID
-   appears in a contract and in a test title. Commit it with the change and paste it into the PR body.
+   appears in a contract and in a test title. Commit it on its own, before the first commit of code,
+   and paste it into the PR body: a contract that comes with or after the code is flagged to the
+   reviewer, who then checks it against the item instead of trusting it.
    The runner refuses a PR whose contract leaves out an AC the item names, and CI refuses an AC
    whose only test is skipped, `todo` or expected to fail.
 
@@ -69,7 +71,12 @@ runner's.
    `owner_actions`. Return `blocked` **only** when no mergeable progress is possible without the owner.
 
 6. **Prove it locally before you push.** A red CI costs a whole round, and the runner runs the
-   project's local gate itself on your pushed head before it waits for CI.
+   project's local gate itself on your pushed head before it waits for CI. While you work, run
+   only what your change touches: the one test file, the one journey, the type check. Run the
+   full gate set and the full end-to-end suite once, when the change is done, and again only
+   after a change that could affect them. In an earlier run builders ran the full check about
+   five times and the full e2e suite about five times per item, and more than half of all build
+   time went into waiting for them.
    {{>build-proof}}
 
 7. **Migrations.** New files only, in the migrations directory `CLAUDE.md` names. Files already on

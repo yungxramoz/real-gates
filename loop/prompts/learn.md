@@ -17,7 +17,8 @@ Do exactly what the minutes say, in one pull request:
    - `lesson`: one row in the rules table of `docs/LESSONS.md`: the rule in bold with **the
      command that proves it**, the date, why (the incident in one or two sentences), where it is
      enforced. State the general rule, not the list of cases. Keep the row short: every session
-     reads the whole file.
+     reads the whole file. If a row already states the same kind of mistake, widen that row
+     instead of adding one beside it.
    - `test`: a test in the existing suites, so CI runs it without any config change. It must fail
      when the mistake comes back: show that it does.
    - `rule`: a row in `loop/rules/project-rules.json` with an `id` (`P-<n>`), `target` (shell,

@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { HELD_PHASE, readJson, TERMINAL } from './state.mjs';
 import { runClaude } from './claude.mjs';
-import { landedCheck, preMergeChecks } from './gates.mjs';
+import { landedCheck, lateContract, preMergeChecks } from './gates.mjs';
 import { forgeAdapter, postMergeAdapter } from '../adapters/index.mjs';
 import { isCoarse, knownCauses, noteItemEnded, recordFailure, reviewFailures, REVIEW_CATEGORIES } from './learn.mjs';
 import { reviewSchema } from './schemas.mjs';
@@ -132,7 +132,7 @@ async function buildSession(L, item, s, fix) {
     MAX_LESSONS: L.cfg.retro?.maxLessons ?? 20,
     WORK: L.work.path(item.id, 'build'),
   };
-  vars.LEARN = item.kind === 'learn' ? (item.retro ? L.render('learn.md', vars) : LEGACY_LEARN) : item.kind === 'fix' && /^ACC-/.test(item.id) ? '## This is an acceptance fix\n\nFix what the evaluator found **and** the cause: add the test, check, lesson or project guard rule that would have caught it before acceptance (see `loop/prompts/learn.md` for the rungs).' : '';
+  vars.LEARN = item.kind === 'learn' ? (item.retro ? L.render('learn.md', vars) : LEGACY_LEARN) : item.kind === 'fix' && /^ACC-/.test(item.id) ? `## This is an acceptance fix\n\nFix what the evaluator found **and** the cause: add the test, check or project guard rule that would have caught it before acceptance (see \`loop/prompts/learn.md\` for the rungs). Prefer a test or a check: it holds without being read. A lesson only when nothing can check it, and then as the general rule: first widen the \`docs/LESSONS.md\` row that already states its kind of mistake, and add a row only when none does, within ${L.cfg.retro?.maxLessons ?? 20} rows. One row per failure is what pushed an earlier run over the limit twice.` : '';
   fs.writeFileSync(L.paths.task, L.render('build.md', vars, { types: [workTypeName(item)] }));
   const condition = `Complete the unattended task in .loop/current-task.md for backlog item ${item.id} (read that file fully first and follow it). The goal is met only when .loop/result.json exists with "item": "${item.id}", its outcome is one of ready, partial, blocked or failed exactly as that file defines them, an open PR against ${base} exists for ready or partial, and you have printed the file with cat as your last step.`;
   L.setStatus(`build:${mode}`, item, { round: s.rounds });
@@ -158,6 +158,11 @@ function reviewBody(v) {
 
 async function reviewSession(L, item, s, headSha) {
   const rubric = workType(L.cfg, item).rubric || [];
+  let late = null;
+  try {
+    late = lateContract(L.proc, L.cfg, `origin/${L.cfg.base}`, headSha || `origin/${s.branch}`, item);
+  } catch {}
+  if (late && !s.reviewRounds) countFailure(L, 'contract-late', late, item);
   fs.writeFileSync(L.paths.task, L.render('review.md', {
     RUBRIC: rubric.length ? rubric.map((r) => `\`${r}\``).join(', ') : '(none: this work type has no rubric, so leave `scores` out)',
     ITEM_ID: item.id,
@@ -175,6 +180,7 @@ async function reviewSession(L, item, s, headSha) {
     // The reviewer is not briefed by the builder: no handoff notes. It only learns what it needs to
     // judge scope, marked as the builder's claim.
     NOTES: [
+      late ? `**The contract came late.** ${late}` : '',
       s.partials > 0 ? `${s.partials} earlier slice(s) of this item are already merged into ${L.cfg.base}.` : '',
       s.isPartial ? `The builder declared this PR a **partial** slice. What it says remains (a claim to check, not a fact): ${short(s.remaining || '(nothing listed)', 800)}` : '',
       item.kind === 'learn' && item.retro
@@ -650,6 +656,9 @@ export async function runItem(L, item) {
 
     if (s.phase === 'finish') {
       const wasPartial = s.isPartial;
+      // what the approving reviewer let through as non-blocking: the milestone's acceptance checks it
+      const notes = (Array.isArray(s.lastReview?.non_blocking) ? s.lastReview.non_blocking : []).filter((n) => typeof n === 'string' && n.trim());
+      if (notes.length) s.reviewNotes = [...(s.reviewNotes || []), ...notes].slice(-12);
       Object.assign(s, { pr: null, branch: null, ciSha: null, reviewedSha: null, approvedSha: null, lastReview: null, ciFixes: 0, reviewRounds: 0, pendingFix: null, hold: null, mergeSha: null, baseBefore: null, treeEqual: null, redBase: null, phase: 'build' });
       if (wasPartial) {
         s.partials++;

@@ -22,6 +22,8 @@ Items in this milestone:
 
 {{PREVIOUS}}
 
+{{REVIEW_NOTES}}
+
 ## Procedure
 
 1. Read `CLAUDE.md`, `DESIGN.md` if the project has one, and the acceptance criteria of every item
