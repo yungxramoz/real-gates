@@ -107,3 +107,23 @@ test('a page that streams without ending is ready once the marker came, and neve
     run('stop', '--dir', dir);
   }
 });
+
+test('a stale record never ends a process this folder did not start', async () => {
+  const { spawn } = await import('node:child_process');
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  try {
+    const dir = tmp();
+    const write = (rec) => fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ port: 1, url: 'http://127.0.0.1:1', ...rec }));
+    // the pid is reused by an unrelated process: no start time, or another one, is recorded
+    for (const rec of [{ pid: other.pid }, { pid: other.pid, pidStart: 'long ago' }, { pid: 99999999, owner: other.pid, ownerStart: '1' }]) {
+      write(rec);
+      const t = run('stop', '--dir', dir);
+      assert.equal(t.status, 0, t.stdout + t.stderr);
+      assert.match(t.stdout, /nothing of this folder was running any more/);
+      assert.ok(alive(other.pid), `the unrelated process survives ${JSON.stringify(rec)}`);
+      assert.equal(fs.existsSync(path.join(dir, 'serve.json')), false, 'the stale record is dropped');
+    }
+  } finally {
+    other.kill();
+  }
+});

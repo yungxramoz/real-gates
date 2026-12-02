@@ -131,6 +131,21 @@ export function portOwner(port) {
   return null;
 }
 
+/**
+ * When the process started, as the system tells it, or null when there is no such process. A pid
+ * alone proves nothing: after the server ended, or after a restart, the same number can belong
+ * to anything. The record keeps this next to each pid, and stop signals only a pid whose start
+ * still matches.
+ */
+export function startTime(pid) {
+  if (!pid || pid < 2) return null;
+  const r = WIN
+    ? spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).StartTime.ToFileTimeUtc()`], { encoding: 'utf8', windowsHide: true })
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+  const t = (r.stdout || '').trim();
+  return r.status === 0 && t ? t : null;
+}
+
 const tail = (file, n = 30) => {
   try {
     return fs.readFileSync(file, 'utf8').split('\n').slice(-n).join('\n');
@@ -160,7 +175,7 @@ export async function start(o) {
   child.unref();
   fs.closeSync(out);
   const url = `http://127.0.0.1:${port}`;
-  const rec = { pid: child.pid, port, url, log, command: o.command.join(' '), at: new Date().toISOString() };
+  const rec = { pid: child.pid, pidStart: startTime(child.pid), port, url, log, command: o.command.join(' '), at: new Date().toISOString() };
   fs.writeFileSync(record, JSON.stringify(rec, null, 2));
   let exited = null;
   child.on('exit', (code) => (exited = code ?? 'signal'));
@@ -172,7 +187,7 @@ export async function start(o) {
     }
     if (await answers(url + o.ready, o.marker, Math.max(1, Math.min(5000, deadline - Date.now())))) {
       const owner = portOwner(port);
-      if (owner) fs.writeFileSync(record, JSON.stringify({ ...rec, owner }, null, 2));
+      if (owner) fs.writeFileSync(record, JSON.stringify({ ...rec, owner, ownerStart: startTime(owner) }, null, 2));
       return { ok: true, url, port, pid: child.pid, log };
     }
     await sleep(300);
@@ -192,15 +207,24 @@ export async function stop(o) {
   } catch {
     return { ok: true, text: 'nothing was running' };
   }
-  killTree(r.pid);
-  if (r.owner && r.owner !== r.pid) killTree(r.owner);
+  // Only what this folder started, still running as the same process: a stale record is dropped.
+  const ours = [
+    [r.pid, r.pidStart],
+    [r.owner, r.ownerStart],
+  ]
+    .filter(([pid, at]) => pid && at && startTime(pid) === at)
+    .map(([pid]) => pid);
+  for (const pid of new Set(ours)) killTree(pid);
   const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline && (alive(r.pid) || !(await portFree(r.port)))) {
-    killTree(portOwner(r.port)); // whatever still holds the port, on Windows
+  while (Date.now() < deadline && (ours.some(alive) || !(await portFree(r.port)))) {
+    const holder = portOwner(r.port); // on Windows: the server, if a process of ours still holds the port
+    if (holder && !ours.includes(holder)) break; // someone else's: not ours to end
+    killTree(holder);
     await sleep(200);
   }
   fs.rmSync(record, { force: true });
   const free = await portFree(r.port);
+  if (!ours.length) return { ok: true, text: `nothing of this folder was running any more${free ? '' : `; port ${r.port} is in use by another process, which was left alone`}` };
   return { ok: free, text: free ? `stopped; port ${r.port} is free` : `port ${r.port} is still in use after stopping process ${r.pid}` };
 }
 
