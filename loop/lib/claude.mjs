@@ -45,7 +45,10 @@ export function sessionArgs(cfg, { prompt, phase, model, schema, settingsFile, m
   a.push('--max-budget-usd', String(cfg.budgets.maxUsdPerSession));
   a.push('--append-system-prompt', UNATTENDED);
   if (model) a.push('--model', model);
-  if (READ_ONLY_PHASES.has(phase)) a.push('--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit');
+  // A read-only step keeps Write and Edit for its notes, probes and evidence: the guard holds them
+  // to .loop/work/, .loop/shots/ and .loop/reviews/. Without them every probe script became a shell
+  // here-document, which the guard reads as redirects (loop-hub: 49 denials for working around it).
+  if (READ_ONLY_PHASES.has(phase)) a.push('--disallowedTools', 'NotebookEdit');
   if (schema) a.push('--json-schema', JSON.stringify(schema));
   return a;
 }
@@ -110,7 +113,7 @@ function killTree(child) {
 
 /**
  * One headless session. ctx: { cfg, root, paths, env(phase, item), log, nextSessionNumber(), stopFile }.
- * Returns { ok, text, structured, init, isError, limited, resetAt, transient, timedOut, cost, turns, log, code }.
+ * Returns { ok, text, structured, init, isError, limited, resetAt, transient, timedOut, stalled, sleptMs, cost, turns, log, code }.
  */
 export function runClaudeOnce(ctx, { prompt, phase, item, timeoutMin, model, schema }) {
   return new Promise((resolve) => {
@@ -128,16 +131,48 @@ export function runClaudeOnce(ctx, { prompt, phase, item, timeoutMin, model, sch
     let buf = '';
     let stderr = '';
     let final = null;
+    let answer = null; // the latest result that carries the structured answer
+    let turns = 0;
     let init = null;
     let alarm = null;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      ctx.log(`⏱ session timed out after ${timeoutMin} min — killing it`);
+    let stalled = false;
+    let sleptMs = 0;
+    // The session's time is its active time. A clock tick that comes far too late means the machine
+    // was asleep: that gap is not the session's, so it moves the deadline instead of using it up
+    // (loop-hub lost 12 h, four sessions and an acceptance round to nights the machine slept). A
+    // session that prints nothing at all for `idleMin` of active time is stuck, not working: Claude
+    // Code reports progress during a long tool call, so silence that long ends it early.
+    const t = ctx.cfg.timeouts || {};
+    const tickMs = t.tickMs ?? 10_000;
+    const sleepGapMs = t.sleepGapMs ?? 60_000;
+    const idleMs = (t.idleMin ?? 30) * 60_000;
+    let deadline = startedAt + timeoutMin * 60_000;
+    let lastTick = startedAt;
+    let lastOutput = startedAt;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const late = now - lastTick - tickMs;
+      lastTick = now;
+      if (late > sleepGapMs) {
+        sleptMs += late;
+        deadline += late;
+        lastOutput += late;
+        ctx.log(`☾ the machine was asleep for about ${Math.round(late / 60_000)} min — that time does not count against the session`);
+      }
+      if (now > deadline) {
+        timedOut = true;
+        ctx.log(`⏱ session timed out after ${timeoutMin} min of active time — killing it`);
+      } else if (now - lastOutput > idleMs) {
+        stalled = true;
+        ctx.log(`⏱ session printed nothing for ${Math.round(idleMs / 60_000)} min of active time — it is stuck, killing it`);
+      } else return;
+      clearInterval(timer);
       killTree(child);
-    }, timeoutMin * 60_000);
+    }, tickMs);
     const forbidden = (ctx.cfg.guard?.forbiddenRefs || []).filter(Boolean);
     child.stdout.on('data', (chunk) => {
+      lastOutput = Date.now();
       out.write(chunk);
       buf += chunk.toString('utf8');
       let i;
@@ -163,7 +198,14 @@ export function runClaudeOnce(ctx, { prompt, phase, item, timeoutMin, model, sch
             }
           }
         }
-        if (ev.type === 'result') final = ev;
+        if (ev.type === 'result') {
+          // A session can send several results: a background task that finishes after the answer
+          // wakes it again, and that later result has no structured output. Cost is cumulative,
+          // turns are per result, and the answer is the latest result that carries one.
+          final = ev;
+          turns += Number(ev.num_turns) || 0;
+          if (ev.structured_output != null) answer = ev;
+        }
       }
     });
     child.stderr.on('data', (d) => {
@@ -172,21 +214,22 @@ export function runClaudeOnce(ctx, { prompt, phase, item, timeoutMin, model, sch
     });
     child.on('error', (e) => (stderr += String(e)));
     child.on('close', (code) => {
-      clearTimeout(timer);
+      clearInterval(timer);
       out.end();
       if (stderr) fs.writeFileSync(logFile.replace(/\.jsonl$/, '.stderr.log'), stderr);
-      const text = final?.result || '';
+      const text = (answer || final)?.result || '';
       const isError = !final || final.is_error || final.subtype !== 'success' || code !== 0;
-      const errText = `${isError ? text : ''}\n${stderr}`;
+      // An error is read from the result that ended the session, not from an earlier answer.
+      const errText = `${isError ? final?.result || '' : ''}\n${stderr}`;
       const limited = isError && LIMIT_RE.test(errText);
       const transient = isError && !limited && TRANSIENT_RE.test(errText);
-      ctx.log(`■ ${phase} · ${item?.id || ''} · exit ${code}${final ? ` · ${final.subtype} · ${final.num_turns ?? '?'} turns` : ''}${final?.total_cost_usd ? ` · ~$${final.total_cost_usd.toFixed(2)}` : ''}${limited ? ' · USAGE LIMIT' : ''}`);
+      ctx.log(`■ ${phase} · ${item?.id || ''} · exit ${code}${final ? ` · ${final.subtype} · ${turns} turns` : ''}${final?.total_cost_usd ? ` · ~$${final.total_cost_usd.toFixed(2)}` : ''}${limited ? ' · USAGE LIMIT' : ''}`);
       if (alarm) {
         fs.mkdirSync(path.dirname(ctx.paths.stop), { recursive: true });
         fs.writeFileSync(ctx.paths.stop, `Stopped by run.mjs: ${alarm} (session ${n}).\n`);
         ctx.log(`!!! ${alarm} — wrote .loop/STOP`);
       }
-      const res = { ok: !isError, text, structured: final?.structured_output ?? null, init, isError, limited, resetAt: limited ? parseReset(errText) : null, transient, timedOut, cost: final?.total_cost_usd, turns: final?.num_turns, durationMs: Date.now() - startedAt, log: logFile, code };
+      const res = { ok: !isError, text, structured: answer?.structured_output ?? null, init, isError, limited, resetAt: limited ? parseReset(errText) : null, transient, timedOut, stalled, sleptMs, cost: final?.total_cost_usd, turns: final ? turns : undefined, durationMs: Date.now() - startedAt, log: logFile, code };
       try {
         ctx.afterSession?.(res, phase, item); // integrity: harness unchanged, base and production unmoved
       } catch (e) {

@@ -5,8 +5,8 @@ fresh build session did. You review head `{{HEAD_SHA}}`; CI runs on the same com
 while you work, and the runner will squash-merge PR #{{PR}} into `{{BASE}}` **only if CI is green
 on that commit and you approve**. Do not wait for CI and do not count on it: judge the change. Nobody else reviews it, before or
 after the merge. You are the last gate for correctness, the project's hard rules and design
-quality. You are read-only: you have no file-editing tools, and the guard refuses commits, pushes
-and PR changes.
+quality. You are read-only: the file tools write only into your working folder and the evidence
+folders under `.loop/`, and the guard refuses commits, pushes and PR changes.
 
 `{{WORK}}/` is your working folder for this review. The runner emptied it before you started and
 removes it when the item is done. Notes, output you want to read again, probe scripts and the
@@ -58,7 +58,12 @@ Review round {{REVIEW_ROUND}} · item **{{ITEM_ID}}** · PR #{{PR}} · branch `{
 
 **Blocking** means: an AC not met, a hard-rule or security problem, a bug, missing required tests,
 missing architecture docs for an architecture change, or a design defect the owner would reject.
-Style preferences and "could also" ideas are **non-blocking**. In round 2 and later, re-check the
+Style preferences and "could also" ideas are **non-blocking**. A wrong behaviour you saw is never
+non-blocking, however small or unlikely it looks: an edge case answered wrong, an error swallowed or
+shown raw, a state that goes stale after the next event, a test that does not prove the path it is
+named for. In an earlier run every such note filed as non-blocking came back as a failure of the
+milestone's acceptance, at several times the cost of a fix round now. Your non-blocking notes go to
+the acceptance session as things to check. In round 2 and later, re-check the
 previous blocking findings and add new blocking findings only for things that are clearly wrong.
 
 Give every blocking finding a `category` from: {{CATEGORIES}}, and a `cause`: a key of two to

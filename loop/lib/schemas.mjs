@@ -1,6 +1,6 @@
 // JSON schemas for the read-only steps. Their sessions start with --json-schema, so the verdict
-// comes back as the result event's `structured_output` and the runner writes any files itself
-// (those sessions have no Edit/Write tools at all).
+// comes back as the result event's `structured_output` and the runner writes the files that
+// carry it itself (the guard keeps those sessions' file tools to their folders under .loop/).
 
 import { REVIEW_CATEGORIES } from './learn.mjs';
 
@@ -67,7 +67,7 @@ export const RETRO_SCHEMA = {
     },
     checks: {
       type: 'array',
-      items: { type: 'object', properties: { action: str, verdict: { type: 'string', enum: ['worked', 'no_effect', 'too_early'] }, decision: { type: 'string', enum: ['keep', 'revise', 'retire'] }, note: str }, required: ['action', 'verdict', 'decision'] },
+      items: { type: 'object', properties: { action: { type: 'string', pattern: '^A-[0-9]+' }, verdict: { type: 'string', enum: ['worked', 'no_effect', 'too_early'] }, decision: { type: 'string', enum: ['keep', 'revise', 'retire'] }, note: str }, required: ['action', 'verdict', 'decision'] },
     },
     actions: {
       type: 'array',

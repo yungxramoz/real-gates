@@ -198,7 +198,9 @@ export function applyRetro(S, out, { id, kind, milestone, cfg, at = new Date().t
   // 1. Earlier action items, checked.
   const checks = [];
   for (const c of Array.isArray(out.checks) ? out.checks : []) {
-    const a = r.actions.find((x) => x.id === c?.action && x.status === 'open');
+    // The table shows "A-1 <title>", and a session often answers with that whole cell.
+    const ref = String(c?.action ?? '').match(/^\s*(A-\d+)(?!\d)/)?.[1];
+    const a = r.actions.find((x) => x.id === ref && x.status === 'open');
     if (!a) continue;
     const decision = ['keep', 'revise', 'retire'].includes(c.decision) ? c.decision : 'keep';
     const verdict = ['worked', 'no_effect', 'too_early'].includes(c.verdict) ? c.verdict : 'too_early';
@@ -288,7 +290,7 @@ export function applyRetro(S, out, { id, kind, milestone, cfg, at = new Date().t
       dropped.push(`action "${text(x.title, 80)}": ${signal} already had ${MAX_ACTIONS_PER_SIGNAL} action items and still comes back, so it goes to the owner`);
       continue;
     }
-    actions.push({ id: `A-${r.actions.length + actions.length + 1}`, retro: id, status: 'open', title: text(x.title, 160), rung: ['lesson', 'test', 'rule', 'tool'].includes(x.rung) ? x.rung : 'lesson', what: text(x.what, 4000), expect: text(x.expect, 1000), doneWhen: text(x.done_when, 1500), signal, since: null, itemsSince: [], hits: [] });
+    actions.push({ id: `A-${r.actions.length + actions.length + 1}`, retro: id, status: 'open', title: text(String(x.title).replace(/^\s*A-\d+[:.)]?\s+/, ''), 160), rung: ['lesson', 'test', 'rule', 'tool'].includes(x.rung) ? x.rung : 'lesson', what: text(x.what, 4000), expect: text(x.expect, 1000), doneWhen: text(x.done_when, 1500), signal, since: null, itemsSince: [], hits: [] });
   }
 
   const wentWell = (Array.isArray(out.went_well) ? out.went_well : []).filter((w) => w?.practice).slice(0, 6).map((w) => ({ practice: text(w.practice, 300), evidence: text(w.evidence, 300), keep: !!w.keep }));

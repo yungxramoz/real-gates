@@ -5,8 +5,10 @@ import { test, describe, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { WORK_STEPS, createWork, folderName } from '../lib/workdir.mjs';
 
@@ -142,6 +144,30 @@ describe('the working folder of a session', () => {
     work.done('E1', 'build');
     assert.equal(has('.loop/work/E1'), false);
     assert.ok(has('src/keep.txt'));
+  });
+
+  test('an app a session left running in its folder is stopped before the folder goes', async () => {
+    const { root, work, has, logs } = sandbox();
+    const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'serve.mjs');
+    const app = path.join(root, 'app');
+    fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, 'server.mjs'), "import http from 'node:http';\nhttp.createServer((q, s) => s.end('up')).listen(Number(process.env.PORT), '127.0.0.1');\n");
+    work.prepare('M1', 'accept');
+    const folder = path.join(root, work.path('M1', 'accept'));
+    const s = spawnSync(process.execPath, [SERVE, 'start', '--dir', folder, '--cwd', app, '--marker', 'up', '--', 'node', 'server.mjs'], { encoding: 'utf8', timeout: 60_000 });
+    assert.equal(s.status, 0, s.stderr);
+    const port = Number(s.stdout.match(/^port=(\d+)$/m)[1]);
+    const answers = () =>
+      new Promise((resolve) => {
+        const c = net.connect({ port, host: '127.0.0.1' });
+        c.once('connect', () => (c.destroy(), resolve(true)));
+        c.once('error', () => resolve(false));
+      });
+    assert.ok(await answers());
+    work.prepare('M1', 'accept'); // the round is run again: its folder starts empty
+    assert.equal(await answers(), false, 'the app the earlier session left is stopped');
+    assert.ok(has(work.path('M1', 'accept')));
+    assert.ok(logs.some((l) => /stopped the app a session left running/.test(l)), logs.join('\n'));
   });
 
   test('a temporary worktree a session left in its folder is gone for git too', () => {

@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import { HELD_PHASE, readJson, TERMINAL } from './state.mjs';
 import { runClaude } from './claude.mjs';
-import { landedCheck, preMergeChecks } from './gates.mjs';
+import { landedCheck, lateContract, preMergeChecks } from './gates.mjs';
 import { forgeAdapter, postMergeAdapter } from '../adapters/index.mjs';
 import { isCoarse, knownCauses, noteItemEnded, recordFailure, reviewFailures, REVIEW_CATEGORIES } from './learn.mjs';
 import { reviewSchema } from './schemas.mjs';
@@ -132,7 +132,7 @@ async function buildSession(L, item, s, fix) {
     MAX_LESSONS: L.cfg.retro?.maxLessons ?? 20,
     WORK: L.work.path(item.id, 'build'),
   };
-  vars.LEARN = item.kind === 'learn' ? (item.retro ? L.render('learn.md', vars) : LEGACY_LEARN) : item.kind === 'fix' && /^ACC-/.test(item.id) ? '## This is an acceptance fix\n\nFix what the evaluator found **and** the cause: add the test, check, lesson or project guard rule that would have caught it before acceptance (see `loop/prompts/learn.md` for the rungs).' : '';
+  vars.LEARN = item.kind === 'learn' ? (item.retro ? L.render('learn.md', vars) : LEGACY_LEARN) : item.kind === 'fix' && /^ACC-/.test(item.id) ? `## This is an acceptance fix\n\nFix what the evaluator found **and** the cause: add the test, check or project guard rule that would have caught it before acceptance (see \`loop/prompts/learn.md\` for the rungs). Prefer a test or a check: it holds without being read. A lesson only when nothing can check it, and then as the general rule: first widen the \`docs/LESSONS.md\` row that already states its kind of mistake, and add a row only when none does, within ${L.cfg.retro?.maxLessons ?? 20} rows. One row per failure is what pushed an earlier run over the limit twice.` : '';
   fs.writeFileSync(L.paths.task, L.render('build.md', vars, { types: [workTypeName(item)] }));
   const condition = `Complete the unattended task in .loop/current-task.md for backlog item ${item.id} (read that file fully first and follow it). The goal is met only when .loop/result.json exists with "item": "${item.id}", its outcome is one of ready, partial, blocked or failed exactly as that file defines them, an open PR against ${base} exists for ready or partial, and you have printed the file with cat as your last step.`;
   L.setStatus(`build:${mode}`, item, { round: s.rounds });
@@ -158,6 +158,11 @@ function reviewBody(v) {
 
 async function reviewSession(L, item, s, headSha) {
   const rubric = workType(L.cfg, item).rubric || [];
+  let late = null;
+  try {
+    late = lateContract(L.proc, L.cfg, `origin/${L.cfg.base}`, headSha || `origin/${s.branch}`, item);
+  } catch {}
+  if (late && !s.reviewRounds) countFailure(L, 'contract-late', late, item);
   fs.writeFileSync(L.paths.task, L.render('review.md', {
     RUBRIC: rubric.length ? rubric.map((r) => `\`${r}\``).join(', ') : '(none: this work type has no rubric, so leave `scores` out)',
     ITEM_ID: item.id,
@@ -175,6 +180,7 @@ async function reviewSession(L, item, s, headSha) {
     // The reviewer is not briefed by the builder: no handoff notes. It only learns what it needs to
     // judge scope, marked as the builder's claim.
     NOTES: [
+      late ? `**The contract came late.** ${late}` : '',
       s.partials > 0 ? `${s.partials} earlier slice(s) of this item are already merged into ${L.cfg.base}.` : '',
       s.isPartial ? `The builder declared this PR a **partial** slice. What it says remains (a claim to check, not a fact): ${short(s.remaining || '(nothing listed)', 800)}` : '',
       item.kind === 'learn' && item.retro
@@ -373,9 +379,9 @@ export async function runItem(L, item) {
       s.pendingFix = null;
       if (!r) {
         s.attempts++;
-        s.lastError = `The session ended without a valid .loop/result.json${run?.timedOut ? ' (it timed out)' : ''}. Log: ${run ? path.relative(L.root, run.log) : '?'}`;
+        s.lastError = `The session ended without a valid .loop/result.json${run?.timedOut ? ' (it timed out)' : run?.stalled ? ' (it printed nothing for too long and was ended)' : ''}. Log: ${run ? path.relative(L.root, run.log) : '?'}`;
         L.progress(`${item.id} · build round ${s.rounds} produced no result (attempt ${s.attempts}/${L.cfg.maxAttemptsPerItem})`);
-        L.event('build.round', { item: item.id, round: s.rounds, outcome: 'no-result', pr: s.pr || null, timedOut: !!run?.timedOut });
+        L.event('build.round', { item: item.id, round: s.rounds, outcome: 'no-result', pr: s.pr || null, timedOut: !!run?.timedOut, stalled: !!run?.stalled });
         if (s.attempts >= L.cfg.maxAttemptsPerItem) return finish('failed', s.lastError);
         if (s.pr && forge(L).prView(L, s.pr).state === 'OPEN') s.phase = 'ci';
         save();
@@ -460,14 +466,28 @@ export async function runItem(L, item) {
       // The reviewer starts while CI runs (review.parallelWithCi): it is read-only and pinned to this
       // head, and the merge still needs both CI green on that commit and the approval.
       const head = open ? view.headRefOid : null;
-      const parallel = !!L.cfg.review?.parallelWithCi && !!head;
+      // A head a reviewer already approved (before a STOP cut the CI wait short) is not reviewed again.
+      const approvedBefore = !!head && s.approvedSha === head;
+      const parallel = !!L.cfg.review?.parallelWithCi && !!head && !approvedBefore;
       L.log(`… waiting for CI on PR #${s.pr}${parallel ? ', reviewing meanwhile' : ''}`);
       L.setStatus('ci', item, { pr: s.pr });
       const [ciR, rvR] = await Promise.allSettled([forge(L).waitForPrCi(L, s.pr), parallel ? reviewSession(L, item, s, head) : null]);
       if (ciR.status === 'rejected') throw ciR.reason;
       if (rvR.status === 'rejected') throw rvR.reason;
       const ci = ciR.value;
-      if (ci.kind === 'stopped') return 'stopped';
+      if (ci.kind === 'stopped') {
+        // A STOP during the CI wait never drops a verdict the reviewer already returned: a
+        // 'changes' becomes the next run's fix round, an approve is kept for this head.
+        const rv = rvR.value;
+        if (rv) {
+          const j = judgeReview(rv);
+          if (j.end) return j.end;
+          if (j.fix) Object.assign(s, { pendingFix: j.fix, phase: 'build' });
+          else s.approvedSha = head;
+          save();
+        }
+        return 'stopped';
+      }
       if (!ci.ok && ci.kind === 'merged') return hold('outside-merge', ci.text, outsideMergeAsk(item, s.pr));
       if (!ci.ok && ci.kind === 'closed') {
         Object.assign(s, { pr: null, phase: 'build', lastError: ci.text });
@@ -486,7 +506,7 @@ export async function runItem(L, item) {
         if (s.ciFixes > L.cfg.maxCiFixes) return finish('needs_human', `CI still not green on PR #${s.pr} after ${L.cfg.maxCiFixes} fix rounds`);
         fixes.push({ ...ci, pr: s.pr });
       }
-      let approved = false;
+      let approved = !rv && approvedBefore && ci.ok && ci.sha === head;
       if (rv) {
         const j = judgeReview(rv);
         if (j.end) return j.end;
@@ -636,7 +656,10 @@ export async function runItem(L, item) {
 
     if (s.phase === 'finish') {
       const wasPartial = s.isPartial;
-      Object.assign(s, { pr: null, branch: null, ciSha: null, reviewedSha: null, lastReview: null, ciFixes: 0, reviewRounds: 0, pendingFix: null, hold: null, mergeSha: null, baseBefore: null, treeEqual: null, redBase: null, phase: 'build' });
+      // what the approving reviewer let through as non-blocking: the milestone's acceptance checks it
+      const notes = (Array.isArray(s.lastReview?.non_blocking) ? s.lastReview.non_blocking : []).filter((n) => typeof n === 'string' && n.trim());
+      if (notes.length) s.reviewNotes = [...(s.reviewNotes || []), ...notes].slice(-12);
+      Object.assign(s, { pr: null, branch: null, ciSha: null, reviewedSha: null, approvedSha: null, lastReview: null, ciFixes: 0, reviewRounds: 0, pendingFix: null, hold: null, mergeSha: null, baseBefore: null, treeEqual: null, redBase: null, phase: 'build' });
       if (wasPartial) {
         s.partials++;
         s.notes.push(`merged slice: ${short(s.summary, 300)} — remaining: ${short(s.remaining, 800)}`);

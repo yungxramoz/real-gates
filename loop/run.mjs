@@ -304,7 +304,7 @@ function recordSession(res, phase, item) {
   // what learning costs, for its share of the run (loop/lib/learn.mjs)
   if (phase === 'retro' || item?.kind === 'learn') retroState(store.S).sessions++;
   store.save();
-  fs.appendFileSync(paths.ledger, JSON.stringify({ at: new Date().toISOString(), session: path.basename(res.log || ''), item: id, phase, ok: !!res.ok, limited: !!res.limited, timedOut: !!res.timedOut, turns: res.turns ?? null, durationMs: res.durationMs ?? null, costUsd: known ? cost : null }) + '\n');
+  fs.appendFileSync(paths.ledger, JSON.stringify({ at: new Date().toISOString(), session: path.basename(res.log || ''), item: id, phase, ok: !!res.ok, limited: !!res.limited, timedOut: !!res.timedOut, stalled: !!res.stalled, sleptMin: res.sleptMs ? Math.round(res.sleptMs / 60_000) : 0, turns: res.turns ?? null, durationMs: res.durationMs ?? null, costUsd: known ? cost : null }) + '\n');
 }
 function afterSession(res, phase, item) {
   try {

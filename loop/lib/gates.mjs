@@ -34,6 +34,29 @@ function contractProblems(proc, cfg, branch, item) {
   return missing.length ? [`\`${file}\` leaves out ${missing.join(', ')}: the contract must name every acceptance criterion of this item with its proof. Do not drop or merge criteria.`] : [];
 }
 
+/**
+ * Was the contract written before the code? Null when it was, or when there is nothing to judge;
+ * else the sentence the reviewer is given. Not a block: a branch that never force-pushes cannot
+ * reorder its commits, so a refusal could never be fixed. The reviewer weighs the contract
+ * against the item instead of trusting it, and the runner counts it (loop-hub: 22 of 68 builds
+ * wrote the contract after the code, some as their last step).
+ */
+export function lateContract(proc, cfg, base, branch, item) {
+  if (!itemAcs(item).length) return null;
+  const file = `${(cfg.contractsDir || 'docs/contracts').replace(/\/$/, '')}/${item.id}.md`;
+  if (proc.gitTry('cat-file', '-e', `${base}:${file}`).ok) return null; // an earlier slice wrote it
+  const log = proc.gitTry('log', '--reverse', '--no-merges', '--format=@@commit %h', '--name-only', `${base}..${branch}`);
+  if (!log.ok) return null;
+  const commits = log.out.split('@@commit ').filter((c) => c.trim()).map((c) => {
+    const [sha, ...files] = c.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    return { sha, files };
+  });
+  const contract = commits.findIndex((c) => c.files.includes(file));
+  const code = commits.findIndex((c) => c.files.some((f) => f !== file && !f.startsWith('docs/')));
+  if (contract < 0 || code < 0 || contract < code) return null;
+  return `The contract \`${file}\` was committed ${contract === code ? 'together with' : 'after'} the code (first code commit ${commits[code].sha}, contract in ${commits[contract].sha}), so it may describe what was built rather than what the item asks. Check it against the item and its acceptance criteria, not against the code.`;
+}
+
 // ------------------------------------------------------------------------------------- ratchets
 // A ratchet is a set of numbers in a config file that may only go up (coverage thresholds, a
 // minimum score). A block of the stack describes it:

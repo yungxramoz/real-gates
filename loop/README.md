@@ -32,7 +32,9 @@ pick next item (backlog order, dependencies done; held, FIX, ACC and LEARN items
  └─ milestone complete?    → acceptance where the product runs: on the deployed dev site, after
                              /api/health reports the merged commit and db ok, or on the merged
                              base itself when nothing is deployed. Failures become ACC items,
-                             max 2 rounds; asks for the owner go to OWNER-ACTIONS, pass or fail
+                             max 2 rounds; asks for the owner go to OWNER-ACTIONS, pass or fail.
+                             A session with no verdict is run again; twice, and the run stops
+                             for the owner without counting the round
                            → retro: what went well, what went wrong and why. Its action
                              items become one LEARN item, built before the packet; causes in
                              the harness are recorded as impediments; nothing waits
@@ -162,6 +164,9 @@ the folder before the session and removes it when what the step worked on is fin
 | `.loop/work/<milestone>/packet/` | the packet session | the session | when the milestone is packed |
 | `.loop/work/<retro>/retro/` | the retro session | the session | when the retro is over |
 
+Before a folder is emptied or removed, an app a session started there with
+`loop/scripts/serve.mjs` and left running is stopped: its record goes with the folder.
+
 An item that ends blocked, failed or `needs_human` keeps its folders, so you can see what its
 sessions were doing; `--reset <ID>` and `--skip <ID>` remove them. At every start the runner
 also removes what a killed run left of items and milestones that are finished.
@@ -229,7 +234,7 @@ every call, and the packs are part of the snapshot. Together they block:
 | Database | any Supabase project except `guard.allowedDbProject`, every ref in `guard.forbiddenRefs`, `apply_migration`, `supabase db push` / `reset`, writing or destructive SQL from a session |
 | SQL | judged with comments removed, the way Postgres reads it, so a comment can neither trip a rule nor hide a write |
 | Files | `loop/**` and the other `guard.protectedPaths`, `.env*`, migrations already on base (in the folder of a post-merge step, or one `migrations.dirs` names), broad deletes |
-| Read-only steps | review, accept, packet and retro: any write outside `.loop/`, any git write. These sessions also start without write tools |
+| Read-only steps | review, accept, packet and retro: any write outside `.loop/`, any git write. Their Write and Edit tools reach only `.loop/work/`, `.loop/shots/` and `.loop/reviews/` |
 | Hosting | Vercel settings writes |
 
 **Where a read-only step may write.** A review, acceptance, packet or retro session keeps its evidence
@@ -240,8 +245,10 @@ under `.loop/`. A redirect (`>`, `>>`, `2>`, `&>`) or a `tee` passes when its ta
 | `pnpm test >> .loop/reviews/t.txt 2>&1` | yes | the target is spelled out under `.loop/` |
 | `cd .loop/work/E1-1/review/wt && pnpm test > out.txt` | yes | `&&` makes it certain where `out.txt` lands |
 | `pnpm test > out.txt`, in a session whose folder is `.loop/work/E1-1/review/wt` | yes | the guard knows the session's folder |
-| `grep '>>' docs/a.md`, `node -e "[1].map(x => x)"` | yes | a `>` inside quotes is text |
-| `cd .loop/work/E1-1/review/wt; pnpm test > out.txt` | no | after `;` or a new line the `cd` may have failed |
+| `grep '>>' docs/a.md` | yes | a `>` inside quotes is text |
+| `curl … \| node -e "s.on('end', () => …)"`, `node - <<'EOF'` … `EOF` | yes | code handed to node or python is that program's: its `=>` and `>` are no redirects |
+| `cd .loop/work/E1-1/review; pnpm i > i.txt; pnpm test > t.txt` | yes | a `cd` that heads its line into a folder that exists has run, also past a `;` |
+| `pnpm i && cd .loop/work/E1-1/review; pnpm test > out.txt` | no | that `cd` may have been skipped, and after `;` the line goes on anyway |
 | `pnpm test > $OUT/t.txt`, `echo x > .loop/../src/a` | no | the target cannot be read, or does not stay under `.loop/` |
 | `echo 'echo x > src/a' \| bash` | no | text that a shell on the line runs is not text |
 
@@ -281,6 +288,27 @@ that file names every AC ID the item names (in `refs`, `title` or `scope`). In C
 `scripts/ac-trace.mjs` then requires each AC a contract names to be in the title of a test that
 runs: `skip`, `todo`, `fixme` and expected-to-fail tests do not count. ACs of items not built
 yet are listed as pending. `pnpm ac-trace --all` checks every AC, for a release.
+
+The contract comes first: the build prompt asks for it in a commit of its own before the code.
+That is not a gate, because a branch that never force-pushes cannot reorder its commits. When the
+contract came with or after the code, the runner tells the reviewer, who then checks the contract
+against the item instead of trusting it, and counts a `contract-late` signal for the retro.
+
+### Session time
+
+A session's timeout (`timeouts.*Min`) counts active time. When the runner's clock jumps because
+the machine slept, the gap moves the deadline instead of using it up. A session that prints
+nothing at all for `timeouts.idleMin` (30) of active time is stuck, not working, and is ended
+early: Claude Code reports progress during a long tool call. The ledger records `stalled` and
+`sleptMin` for each session.
+
+### Starting the app under test
+
+`node loop/scripts/serve.mjs start --dir <folder> [--cwd <app>] [--marker <text>] -- <command>`
+starts the app on a free port with `PORT` set, waits until it answers (with the marker text, so
+another process on a port cannot pass for it) and prints the address. `serve.mjs stop --dir
+<folder>` ends it with every process it started and waits until the port is free. The stack's
+prompts for web UIs and HTTP APIs tell sessions to use it instead of netstat and taskkill.
 
 ### Evidence, not titles
 
