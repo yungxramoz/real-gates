@@ -62,18 +62,30 @@ const alive = (pid) => {
   }
 };
 
-function get(url) {
+/**
+ * Whether <url> answers, with <marker> in its body when one is given. Settles as soon as that is
+ * known, and within <ms> in any case: a page that streams without ending must not hold up start.
+ */
+export function answers(url, marker, ms = 5000) {
   return new Promise((resolve) => {
-    const req = http.get(url, { timeout: 3000 }, (res) => {
-      let body = '';
+    let body = '';
+    const done = (ok) => {
+      clearTimeout(timer);
+      req.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), ms);
+    const req = http.get(url, (res) => {
+      if (!marker) return done(true);
       res.setEncoding('utf8');
       res.on('data', (d) => {
-        if (body.length < 2_000_000) body += d;
+        body = (body + d).slice(-(marker.length + 1_000_000));
+        if (body.includes(marker)) done(true);
       });
-      res.on('end', () => resolve({ status: res.statusCode, body }));
+      res.on('end', () => done(false));
+      res.on('error', () => done(false));
     });
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => resolve(null));
+    req.on('error', () => done(false));
   });
 }
 
@@ -158,8 +170,7 @@ export async function start(o) {
       fs.rmSync(record, { force: true });
       return { ok: false, text: `the server stopped (exit ${exited}) before it answered on ${url}. The end of ${log}:\n${tail(log)}` };
     }
-    const res = await get(url + o.ready);
-    if (res && (!o.marker || res.body.includes(o.marker))) {
+    if (await answers(url + o.ready, o.marker, Math.max(1, Math.min(5000, deadline - Date.now())))) {
       const owner = portOwner(port);
       if (owner) fs.writeFileSync(record, JSON.stringify({ ...rec, owner }, null, 2));
       return { ok: true, url, port, pid: child.pid, log };

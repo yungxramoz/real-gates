@@ -79,3 +79,31 @@ test('without a command or a folder it says how to use it', () => {
   assert.equal(run('start', '--dir', tmp()).status, 1);
   assert.equal(run('nonsense').status, 2);
 });
+
+// A page that streams and never ends: the marker decides, and the timeout holds either way.
+const STREAMING = `import http from 'node:http';
+http.createServer((req, res) => {
+  res.write(process.env.FIRST || '');
+  setInterval(() => res.write('still going '), 50);
+}).listen(Number(process.env.PORT), '127.0.0.1');
+`;
+
+test('a page that streams without ending is ready once the marker came, and never outlasts the timeout', async () => {
+  const app = tmp();
+  fs.writeFileSync(path.join(app, 'stream.mjs'), STREAMING);
+  const dir = path.join(tmp(), 'w');
+  const t0 = Date.now();
+  const never = run('start', '--dir', dir, '--cwd', app, '--marker', 'not on this page', '--timeout', '3', '--', 'node', 'stream.mjs');
+  assert.equal(never.status, 1, never.stdout + never.stderr);
+  assert.match(never.stderr, /nothing answered .* within 3 s/);
+  assert.ok(Date.now() - t0 < 20_000, `start took ${Date.now() - t0} ms`);
+
+  process.env.FIRST = 'the build under test';
+  try {
+    const s = run('start', '--dir', dir, '--cwd', app, '--marker', 'build under test', '--timeout', '20', '--', 'node', 'stream.mjs');
+    assert.equal(s.status, 0, s.stderr);
+  } finally {
+    delete process.env.FIRST;
+    run('stop', '--dir', dir);
+  }
+});

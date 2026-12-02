@@ -125,7 +125,7 @@ function decideShell(cmd, ctx) {
 
 // Tested against a line or a command that went through normalizeShell, so `git -C . restore` is
 // `git restore` here.
-const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b[^;|&\n]*\s(-[A-Za-z]*i(?![A-Za-z])|--in-place)|\bperl\b[^;|&\n]*\s-[A-Za-z]*i|\bfind\b[^;|&\n]*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
+const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b[^;|&\n]*\s(-[A-Za-z]*i|--in-place)|\bperl\b[^;|&\n]*\s-[A-Za-z]*i|\bfind\b[^;|&\n]*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
 const REDIRECT = /(&>>?|>>?&?|>\|)\s*([^\s<>|;&]+)/g;
 /** Options of gh and git commit whose value is a text, never a path. */
 const MESSAGE_OPTION = /^(-m|--message|-b|--body|-t|--title|--notes)$/;
@@ -486,6 +486,15 @@ const isRelative = (t) => !/^([\\/]|[A-Za-z]:)/.test(t) && !unreadable(t);
  * ctx.cwd: the session's working folder, relative to the repository ('' at its root, null when
  * it is outside or unknown).
  */
+/** Every command that `c`'s output is piped into only reads it (PIPE_READERS). */
+const onlyReadersAfter = (commands, c) => {
+  for (let i = commands.indexOf(c); i >= 0 && commands[i].after === '|'; i++) {
+    const next = commands[i + 1];
+    if (!next || !PIPE_READERS.has(next.words.find((w) => w.text !== '{')?.text)) return false;
+  }
+  return true;
+};
+
 export function shellWritesOutsideLoop(cmd, ctx) {
   // A here-document or an -e/-c argument handed to node or python is that program's code: its
   // `=>` and `>` are no redirects. What the program does is not looked at (see above).
@@ -534,7 +543,9 @@ export function shellWritesOutsideLoop(cmd, ctx) {
     const tee = run[0] && !run[0].quoted && (run[0].text === 'tee' || RUNS_NEXT.has(run[0].text)) ? run.findIndex((w) => !w.quoted && w.text === 'tee') : -1;
     if (tee >= 0) for (const a of run.slice(tee + 1).filter((w) => w.quoted || !w.text.startsWith('-'))) if (!lands(a.text)) return a.text;
     if (!textIsText) {
-      const program = runsCode(words.map((x) => x.text)) ? words.filter((x, i) => i > 0 && x.quoted && CODE_OPTION.test(words[i - 1].text)) : [];
+      // The program is code only while its output goes on to commands that just read it: piped
+      // into a shell (`node -e "console.log('echo x > a')" | bash`) its text is shell again.
+      const program = runsCode(words.map((x) => x.text)) && onlyReadersAfter(plain, c) ? words.filter((x, i) => i > 0 && x.quoted && CODE_OPTION.test(words[i - 1].text)) : [];
       for (const w of words.filter((x) => x.quoted && !program.includes(x))) {
         const hit = [...w.text.matchAll(REDIRECT)].filter((m) => !(m[1].endsWith('&') && /^(\d+|-)$/.test(m[2]))).map((m) => m[2]).find((t) => !namesLoop(t));
         if (hit) return hit;

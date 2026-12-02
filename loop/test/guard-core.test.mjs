@@ -366,6 +366,8 @@ describe('a shell line that only names a harness path reads it', () => {
     'rm loop/guard/core.mjs',
     'touch .claude/settings.json',
     'sed -i s/a/b/ loop/run.mjs',
+    'sed -ibak s/a/b/ loop/run.mjs', // GNU sed -i[SUFFIX]: in place, with a backup
+    'sed -i.bak s/a/b/ loop/run.mjs',
     'git checkout -- loop/run.mjs',
     'rm -rf loop',
     'cp a.txt loop/run.mjs</dev/null',
@@ -633,6 +635,10 @@ describe('a read-only step writes under .loop/ and nowhere else', () => {
       "node - > src/a.ts <<'EOF'\nx\nEOF",
       'bash -c "node -e 1 > src/a.ts"',
       'node -e "1" "echo x > src/a.ts" | bash',
+      // the program's output goes on to a shell, which runs it as shell
+      `node -e "console.log('echo x > src/a.ts')" | bash`,
+      `node -e "console.log('echo x > src/a.ts')" | grep x | sh -s`,
+      `python3 -c "print('echo x > src/a.ts')" | bash`,
     ];
     for (const phase of READ_ONLY_PHASES) {
       for (const cmd of code) allowed(sh(cmd, { phase }));
