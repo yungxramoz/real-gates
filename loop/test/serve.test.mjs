@@ -161,6 +161,8 @@ test('a server whose launcher ended after it answered is still stopped, through 
   assert.ok(await listening(port), 'its server still answers');
   const t = run('stop', '--dir', dir);
   assert.equal(t.status, 0, t.stdout + t.stderr);
-  assert.match(t.stdout, new RegExp(`port ${port} is free`));
+  // On Windows the server can end with its launcher by itself; then there is nothing left to stop.
+  // Either way nothing may answer afterwards: a server stop missed would still be listening.
+  assert.match(t.stdout, new RegExp(`port ${port} is free|nothing of this folder was running`));
   assert.equal(await listening(port), false);
 });
