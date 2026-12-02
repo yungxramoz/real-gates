@@ -143,3 +143,24 @@ test('a launcher that exits before it answers takes what it started with it', { 
   for (let i = 0; i < 25 && alive(child); i++) await new Promise((r) => setTimeout(r, 200));
   assert.equal(alive(child), false, 'the launcher\'s child is gone too');
 });
+
+test('a server whose launcher ended after it answered is still stopped, through its group or the port owner', async () => {
+  const app = tmp();
+  fs.writeFileSync(
+    path.join(app, 'launcher.mjs'),
+    "import { spawn } from 'node:child_process';\nimport fs from 'node:fs';\nconst c = spawn(process.execPath, ['server.mjs'], { stdio: 'inherit' });\nfs.writeFileSync('server.pid', String(c.pid));\nsetTimeout(() => process.exit(0), 1500);\n",
+  );
+  fs.writeFileSync(path.join(app, 'server.mjs'), SERVER);
+  const dir = path.join(tmp(), 'w');
+  const s = run('start', '--dir', dir, '--cwd', app, '--marker', 'build under test', '--', 'node', 'launcher.mjs');
+  assert.equal(s.status, 0, s.stderr);
+  const port = Number(s.stdout.match(/^port=(\d+)$/m)[1]);
+  const launcher = Number(s.stdout.match(/^pid=(\d+)$/m)[1]);
+  for (let i = 0; i < 50 && alive(launcher); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(alive(launcher), false, 'the launcher has ended');
+  assert.ok(await listening(port), 'its server still answers');
+  const t = run('stop', '--dir', dir);
+  assert.equal(t.status, 0, t.stdout + t.stderr);
+  assert.match(t.stdout, new RegExp(`port ${port} is free`));
+  assert.equal(await listening(port), false);
+});

@@ -22,6 +22,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -61,6 +62,10 @@ const alive = (pid) => {
     return e.code === 'EPERM';
   }
 };
+/** POSIX: a process group with this id still has a member (its leader may have ended). */
+const groupAlive = (pid) => !WIN && !!pid && pid > 1 && alive(-pid);
+/** The process, or on POSIX what is left of its group. */
+const running = (pid) => alive(pid) || groupAlive(pid);
 
 /**
  * Whether <url> answers, with <marker> in its body when one is given. Settles as soon as that is
@@ -210,15 +215,19 @@ export async function stop(o) {
     return { ok: true, text: 'nothing was running' };
   }
   // Only what this folder started, still running as the same process: a stale record is dropped.
+  // On POSIX the launcher may have ended while the server it started runs on in its group. A
+  // pid is not handed out again while a group with that id has a member, so such a group is
+  // still the launcher's, as long as the record is from since the machine last started.
+  const sinceBoot = Date.parse(r.at) > Date.now() - os.uptime() * 1000;
   const ours = [
     [r.pid, r.pidStart],
     [r.owner, r.ownerStart],
   ]
-    .filter(([pid, at]) => pid && at && startTime(pid) === at)
+    .filter(([pid, at]) => pid && at && (startTime(pid) === at || (sinceBoot && !alive(pid) && groupAlive(pid))))
     .map(([pid]) => pid);
   for (const pid of new Set(ours)) killTree(pid);
   const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline && (ours.some(alive) || !(await portFree(r.port)))) {
+  while (Date.now() < deadline && (ours.some(running) || !(await portFree(r.port)))) {
     const holder = portOwner(r.port); // on Windows: the server, if a process of ours still holds the port
     if (holder && !ours.includes(holder)) break; // someone else's: not ours to end
     killTree(holder);
