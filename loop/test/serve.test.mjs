@@ -127,3 +127,19 @@ test('a stale record never ends a process this folder did not start', async () =
     other.kill();
   }
 });
+
+// POSIX only: there the launcher's process group outlives it and can be ended. On Windows a
+// child outlives its parent outside any tree taskkill can still find once the root is gone.
+test('a launcher that exits before it answers takes what it started with it', { skip: process.platform === 'win32' }, async () => {
+  const app = tmp();
+  fs.writeFileSync(
+    path.join(app, 'launcher.mjs'),
+    "import { spawn } from 'node:child_process';\nimport fs from 'node:fs';\nconst c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });\nfs.writeFileSync('child.pid', String(c.pid));\nsetTimeout(() => process.exit(3), 300);\n",
+  );
+  const s = run('start', '--dir', path.join(tmp(), 'w'), '--cwd', app, '--timeout', '20', '--', 'node', 'launcher.mjs');
+  assert.equal(s.status, 1);
+  assert.match(s.stderr, /stopped \(exit 3\)/);
+  const child = Number(fs.readFileSync(path.join(app, 'child.pid'), 'utf8'));
+  for (let i = 0; i < 25 && alive(child); i++) await new Promise((r) => setTimeout(r, 200));
+  assert.equal(alive(child), false, 'the launcher\'s child is gone too');
+});

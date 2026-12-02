@@ -182,6 +182,8 @@ export async function start(o) {
   const deadline = Date.now() + o.timeout * 1000;
   while (Date.now() < deadline) {
     if (exited !== null && !portOwner(port)) {
+      // What it started may still run: on POSIX its process group outlives it, so end that.
+      killTree(child.pid);
       fs.rmSync(record, { force: true });
       return { ok: false, text: `the server stopped (exit ${exited}) before it answered on ${url}. The end of ${log}:\n${tail(log)}` };
     }
