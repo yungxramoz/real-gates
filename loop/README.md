@@ -164,6 +164,9 @@ the folder before the session and removes it when what the step worked on is fin
 | `.loop/work/<milestone>/packet/` | the packet session | the session | when the milestone is packed |
 | `.loop/work/<retro>/retro/` | the retro session | the session | when the retro is over |
 
+Before a folder is emptied or removed, an app a session started there with
+`loop/scripts/serve.mjs` and left running is stopped: its record goes with the folder.
+
 An item that ends blocked, failed or `needs_human` keeps its folders, so you can see what its
 sessions were doing; `--reset <ID>` and `--skip <ID>` remove them. At every start the runner
 also removes what a killed run left of items and milestones that are finished.

@@ -12,8 +12,29 @@
 // Nothing here is a gate: the guard does not refuse a file written elsewhere under .loop/. A
 // removal that fails is logged and never stops the run.
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SERVE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'serve.mjs');
+
+/**
+ * The folders under `dir` (itself included, two levels down) where loop/scripts/serve.mjs keeps
+ * the record of an app it started. Installed packages and git folders are not looked into.
+ */
+function serveRecords(dir, depth = 2) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const here = entries.some((e) => e.isFile() && e.name === 'serve.json') ? [dir] : [];
+  if (depth === 0) return here;
+  const below = entries.filter((e) => e.isDirectory() && !e.isSymbolicLink() && e.name !== 'node_modules' && e.name !== '.git');
+  return [...here, ...below.flatMap((e) => serveRecords(path.join(dir, e.name), depth - 1))];
+}
 
 /** Steps that start in an empty folder every time: an independent look, or a fresh install. */
 const FRESH = new Set(['review', 'accept', 'packet', 'retro']);
@@ -37,6 +58,15 @@ export function createWork({ root, run, git = () => {}, log = () => {} }) {
 
   function remove(dir) {
     if (!fs.existsSync(dir)) return;
+    // An app a session started with serve.mjs and left running (it timed out, crashed, forgot)
+    // is stopped first: its record goes with the folder, and nothing could stop it after.
+    for (const d of serveRecords(dir)) {
+      const r = spawnSync(process.execPath, [SERVE, 'stop', '--dir', d], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+      const said = `${r.stdout || ''}${r.stderr || ''}`.trim();
+      if (r.status === 0) {
+        if (!/^nothing/.test(said)) log(`■ stopped the app a session left running in ${rel(d)}: ${said}`);
+      } else log(`⚠ could not stop the app a session left running in ${rel(d)}: ${said || r.error?.message || `exit ${r.status}`}`);
+    }
     try {
       // retries: on Windows a scanner or a process the session left behind can hold a file for a moment
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
