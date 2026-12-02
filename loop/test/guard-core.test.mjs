@@ -368,6 +368,9 @@ describe('a shell line that only names a harness path reads it', () => {
     'sed -i s/a/b/ loop/run.mjs',
     'sed -ibak s/a/b/ loop/run.mjs', // GNU sed -i[SUFFIX]: in place, with a backup
     'sed -i.bak s/a/b/ loop/run.mjs',
+    "sed -e 's/a/b/;s/c/d/' -i loop/run.mjs", // a ; inside the quoted script is not the end of sed
+    "sed -e 's/a|b/c/' -i loop/run.mjs",
+    "perl -pe 's/a/b/ && 1' -i loop/run.mjs",
     'git checkout -- loop/run.mjs',
     'rm -rf loop',
     'cp a.txt loop/run.mjs</dev/null',

@@ -125,7 +125,7 @@ function decideShell(cmd, ctx) {
 
 // Tested against a line or a command that went through normalizeShell, so `git -C . restore` is
 // `git restore` here.
-const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b[^;|&\n]*\s(-[A-Za-z]*i|--in-place)|\bperl\b[^;|&\n]*\s-[A-Za-z]*i|\bfind\b[^;|&\n]*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
+const WRITE_VERB = /(\btee\b|\bcp\b|\bmv\b|\brm\b|\brmdir\b|\bunlink\b|\bshred\b|\btouch\b|\btruncate\b|\binstall\b|\bln\b|\bdd\b|\bpatch\s+-|\bchmod\b|\bchown\b|\bsed\b.*\s(-[A-Za-z]*i|--in-place)|\bperl\b.*\s-[A-Za-z]*i|\bfind\b.*\s-delete\b|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Copy-Item|Move-Item|Rename-Item|Remove-Item|\bgit\s+(checkout|restore|apply|am|rm|mv)\b)/i;
 const REDIRECT = /(&>>?|>>?&?|>\|)\s*([^\s<>|;&]+)/g;
 /** Options of gh and git commit whose value is a text, never a path. */
 const MESSAGE_OPTION = /^(-m|--message|-b|--body|-t|--title|--notes)$/;
