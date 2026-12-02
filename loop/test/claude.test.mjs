@@ -117,6 +117,17 @@ test('a result that comes after the answer does not replace it', async () => {
   assert.equal(r.cost, 3, 'the cost is the last, cumulative one');
 });
 
+test('a usage limit in the last result after the answer is still a usage limit', async () => {
+  const sb = makeSandbox();
+  boxes.push(sb);
+  const { ctx } = ctxFor(sb);
+  sb.queue({ structured: { verdict: 'approve', blocking: [], summary: 'ok' }, text: 'the answer', lateError: "You've hit your usage limit · resets 3pm" });
+  const r = await runClaudeOnce(ctx, { prompt: 'x', phase: 'review', item: { id: 'A1' }, timeoutMin: 1, schema: REVIEW_SCHEMA });
+  assert.equal(r.ok, false);
+  assert.equal(r.limited, true, 'the runner waits and retries instead of taking it as a failure');
+  assert.deepEqual(r.structured, { verdict: 'approve', blocking: [], summary: 'ok' }, 'the answer is kept');
+});
+
 test('time the machine was asleep does not count against the session', async () => {
   // The runner's own clock stalls while the machine sleeps; here a busy wait plays the sleep.
   const sb = makeSandbox();

@@ -219,7 +219,8 @@ export function runClaudeOnce(ctx, { prompt, phase, item, timeoutMin, model, sch
       if (stderr) fs.writeFileSync(logFile.replace(/\.jsonl$/, '.stderr.log'), stderr);
       const text = (answer || final)?.result || '';
       const isError = !final || final.is_error || final.subtype !== 'success' || code !== 0;
-      const errText = `${isError ? text : ''}\n${stderr}`;
+      // An error is read from the result that ended the session, not from an earlier answer.
+      const errText = `${isError ? final?.result || '' : ''}\n${stderr}`;
       const limited = isError && LIMIT_RE.test(errText);
       const transient = isError && !limited && TRANSIENT_RE.test(errText);
       ctx.log(`■ ${phase} · ${item?.id || ''} · exit ${code}${final ? ` · ${final.subtype} · ${turns} turns` : ''}${final?.total_cost_usd ? ` · ~$${final.total_cost_usd.toFixed(2)}` : ''}${limited ? ' · USAGE LIMIT' : ''}`);

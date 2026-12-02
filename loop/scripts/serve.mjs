@@ -151,6 +151,17 @@ export function startTime(pid) {
   return r.status === 0 && t ? t : null;
 }
 
+/**
+ * One argument for a command line that cmd.exe reads and the program then splits the usual way:
+ * as it is when it holds nothing either could take apart, else in double quotes, with a quote
+ * inside and the backslashes before it escaped. Within the quotes cmd leaves & | < > ^ ( ) alone.
+ */
+export function winQuote(arg) {
+  const a = String(arg);
+  if (/^[\w\-.:\\/=@+,]+$/.test(a)) return a;
+  return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
 const tail = (file, n = 30) => {
   try {
     return fs.readFileSync(file, 'utf8').split('\n').slice(-n).join('\n');
@@ -168,8 +179,9 @@ export async function start(o) {
   const port = await freePort();
   const log = path.join(o.dir, 'serve.log');
   const out = fs.openSync(log, 'w');
-  // On Windows a command like `pnpm` is a .cmd file, which only a shell starts.
-  const child = spawn(WIN ? o.command.join(' ') : o.command[0], WIN ? [] : o.command.slice(1), {
+  // On Windows a command like `pnpm` is a .cmd file, which only a shell starts: each argument is
+  // quoted for it, so a path with a space or an & stays one argument.
+  const child = spawn(WIN ? o.command.map(winQuote).join(' ') : o.command[0], WIN ? [] : o.command.slice(1), {
     cwd: o.cwd || process.cwd(),
     env: { ...process.env, PORT: String(port) },
     stdio: ['ignore', out, out],

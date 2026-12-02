@@ -166,3 +166,16 @@ test('a server whose launcher ended after it answered is still stopped, through 
   assert.match(t.stdout, new RegExp(`port ${port} is free|nothing of this folder was running`));
   assert.equal(await listening(port), false);
 });
+
+test('a path with a space or an & stays one argument, on Windows through its shell too', async () => {
+  const app = path.join(tmp(), 'my app & co');
+  fs.mkdirSync(app);
+  fs.writeFileSync(path.join(app, 'server.mjs'), SERVER);
+  const dir = path.join(tmp(), 'w');
+  const s = run('start', '--dir', dir, '--cwd', app, '--marker', 'build under test', '--', 'node', path.join(app, 'server.mjs'));
+  try {
+    assert.equal(s.status, 0, s.stderr);
+  } finally {
+    run('stop', '--dir', dir);
+  }
+});
